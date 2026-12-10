@@ -114,3 +114,54 @@ test("Task 5 RED->GREEN: zero inline styles, og:image/twitter/meta lengths, clea
   assert.equal(v.ok, true);
   assert.equal(v.lighthouseScore, 1);
 });
+
+test("Task 6 RED->GREEN: Worker returns 301 on /ard and /index.html, real 404 on /404 and /404.html, and 200 JSON on /tools.json", async () => {
+  const mod = await import("../src/worker.ts");
+  const worker = mod.default;
+
+  const mockEnv = {
+    ASSETS: {
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/404.html" || u.pathname === "/404") {
+          return new Response("<html>404</html>", { status: 200, headers: { "Content-Type": "text/html" } });
+        }
+        if (u.pathname === "/tools.json") {
+          return new Response('{"tools":[]}', { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (u.pathname === "/ard") {
+          return new Response(null, { status: 307, headers: { Location: "/ard/" } });
+        }
+        if (u.pathname === "/index.html") {
+          return new Response(null, { status: 307, headers: { Location: "/" } });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    },
+  };
+
+  // #22 Non-trailing-slash page route -> 301 (not 307)
+  const rArd = await worker.fetch(new Request("https://agenticresources.dev/ard"), mockEnv);
+  assert.equal(rArd.status, 301);
+  assert.equal(rArd.headers.get("location"), "https://agenticresources.dev/ard/");
+
+  // #22 /index.html and /ard/index.html -> 301 (not 307)
+  const rIdx = await worker.fetch(new Request("https://agenticresources.dev/index.html"), mockEnv);
+  assert.equal(rIdx.status, 301);
+  assert.equal(rIdx.headers.get("location"), "https://agenticresources.dev/");
+
+  const rSubIdx = await worker.fetch(new Request("https://agenticresources.dev/ard/index.html"), mockEnv);
+  assert.equal(rSubIdx.status, 301);
+  assert.equal(rSubIdx.headers.get("location"), "https://agenticresources.dev/ard/");
+
+  // #22 /404 and /404.html -> real HTTP 404 (not 200!)
+  const r404a = await worker.fetch(new Request("https://agenticresources.dev/404"), mockEnv);
+  assert.equal(r404a.status, 404);
+  const r404b = await worker.fetch(new Request("https://agenticresources.dev/404.html"), mockEnv);
+  assert.equal(r404b.status, 404);
+
+  // /tools.json -> 200 application/json + CORS
+  const rTools = await worker.fetch(new Request("https://agenticresources.dev/tools.json"), mockEnv);
+  assert.equal(rTools.status, 200);
+  assert.equal(rTools.headers.get("access-control-allow-origin"), "*");
+});

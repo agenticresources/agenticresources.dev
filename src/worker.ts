@@ -5,6 +5,7 @@
  *  - ZERO KV/DB writes (stateless, spam-proof)
  *  - Exact IETF DAWN Content-Types (application/ard+json) & Link: rel="ard"
  *  - Strict CSP allowing only self + Cloudflare Web Analytics beacon
+ *  - Explicit 301 canonical redirects (never 307) & real 404 on /404 and missing /.well-known/*
  *  - Enum-only Analytics Engine telemetry (never logs raw query/payload/UA strings)
  */
 
@@ -24,6 +25,14 @@ export interface Env {
 export const STRICT_CSP =
   "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src https://cloudflareinsights.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
 
+const PAGE_DIRS = new Set([
+  "/lighthouse-agentic-browsing",
+  "/robots-ai",
+  "/mcp-oauth",
+  "/agents-md",
+  "/ard",
+]);
+
 const KNOWN_PATHS = new Set([
   "/",
   "/lighthouse-agentic-browsing/",
@@ -33,15 +42,17 @@ const KNOWN_PATHS = new Set([
   "/ard/",
   "/.well-known/ard.json",
   "/.well-known/ai-catalog.json",
+  "/tools.json",
   "/llms.txt",
   "/robots.txt",
   "/sitemap.xml",
 ]);
 
 const CALLER_RULES: Array<[RegExp, string, string]> = [
-  [/OAI-SearchBot|ChatGPT-User|GPTBot/i, "ai_crawler", "openai"],
-  [/ClaudeBot|Claude-SearchBot|Claude-User/i, "ai_crawler", "anthropic"],
+  [/OAI-SearchBot|OAI-AdsBot|ChatGPT-User|GPTBot/i, "ai_crawler", "openai"],
+  [/ClaudeBot|Claude-SearchBot|Claude-User|Claude-Agent/i, "ai_crawler", "anthropic"],
   [/PerplexityBot|Perplexity-User/i, "ai_crawler", "perplexity"],
+  [/Meta-WebIndexer|Meta-ExternalAgent|Meta-ExternalFetcher/i, "ai_crawler", "meta"],
   [/Googlebot|Google-InspectionTool|Chrome-Lighthouse/i, "search_bot", "google"],
   [/Bingbot/i, "search_bot", "bing"],
   [/crawler\.exa\.ai|ExaBot/i, "ai_crawler", "exa"],
@@ -84,6 +95,10 @@ export function applyHeaders(res: Response, pathname: string): Response {
     headers.set("Content-Type", "application/ai-catalog+json; charset=utf-8");
     headers.set("Access-Control-Allow-Origin", "*");
     headers.set("Cache-Control", "public, max-age=3600");
+  } else if (pathname === "/tools.json") {
+    headers.set("Content-Type", "application/json; charset=utf-8");
+    headers.set("Access-Control-Allow-Origin", "*");
+    headers.set("Cache-Control", "public, max-age=3600");
   } else if (pathname === "/llms.txt") {
     headers.set("Content-Type", "text/markdown; charset=utf-8");
     headers.set("Access-Control-Allow-Origin", "*");
@@ -120,9 +135,37 @@ export default {
     }
 
     const pathname = url.pathname;
+
+    // Explicit 301 canonical redirects (replaces Cloudflare Assets default 307 redirects)
+    if (pathname === "/index.html") {
+      return Response.redirect(`${url.origin}/${url.search}`, 301);
+    }
+    if (pathname.endsWith("/index.html")) {
+      const dir = pathname.slice(0, -"/index.html".length);
+      if (PAGE_DIRS.has(dir)) {
+        return Response.redirect(`${url.origin}${dir}/${url.search}`, 301);
+      }
+    }
+    if (PAGE_DIRS.has(pathname)) {
+      return Response.redirect(`${url.origin}${pathname}/${url.search}`, 301);
+    }
+
+    // Never return HTTP 200 when /404 or /404.html is requested directly
+    if (pathname === "/404" || pathname === "/404.html") {
+      const page404 = await env.ASSETS.fetch(new Request(`${url.origin}/404.html`, { method: request.method }));
+      const forced404 = new Response(page404.body, { status: 404, headers: page404.headers });
+      return applyHeaders(forced404, pathname);
+    }
+
     let res = await env.ASSETS.fetch(request);
 
-    // Never return HTML soft-404 for unknown /.well-known/* paths (prevents Lighthouse JSON parse errors)
+    // Upgrade any residual Assets 307/308 redirect to permanent 301
+    if ((res.status === 307 || res.status === 308) && res.headers.get("Location")) {
+      const loc = new URL(res.headers.get("Location")!, url.origin).toString();
+      return Response.redirect(loc, 301);
+    }
+
+    // Never return HTML soft-404 for unknown /.well-known/* paths
     if (res.status === 404 && pathname.startsWith("/.well-known/")) {
       res = new Response("Not Found\n", {
         status: 404,
@@ -132,14 +175,13 @@ export default {
 
     const out = applyHeaders(res, pathname);
 
-    // Enum-only Analytics Engine telemetry (skip static CSS/JS noise)
     if (env.TELEMETRY && !pathname.startsWith("/assets/")) {
       try {
         const caller = classifyCaller(request.headers.get("user-agent"));
         const safePath = KNOWN_PATHS.has(pathname) ? pathname : "/other";
         const surface = pathname.startsWith("/.well-known/")
           ? "well_known"
-          : (pathname === "/llms.txt" || pathname === "/robots.txt" ? "machine_text" : "html_page");
+          : (pathname === "/llms.txt" || pathname === "/robots.txt" || pathname === "/tools.json" ? "machine_text" : "html_page");
         const country = ((request as unknown as { cf?: { country?: string } }).cf?.country || "XX").slice(0, 4);
         const refHost = safeRefererHost(request.headers.get("referer"));
         env.TELEMETRY.writeDataPoint({
