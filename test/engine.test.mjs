@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { estimateTokens, safeJsonParse, scanHostileText } from "../src/engine/security.js";
 import { analyzeLighthouseReport, SAMPLE_BROKEN_LIGHTHOUSE, SOFT_404_RECIPES } from "../src/engine/lighthouse.js";
-import { generateRobotsTxt, matchRobotsPattern, SAMPLE_BROKEN_ROBOTS, simulateRobots } from "../src/engine/robots.js";
+import { AI_BOTS, generateRobotsTxt, matchRobotsPattern, SAMPLE_BROKEN_ROBOTS, simulateRobots } from "../src/engine/robots.js";
 import { generateRfc9728Template, SAMPLE_BROKEN_MCP_OAUTH, SAMPLE_CLEAN_MCP_OAUTH, validateMcpOAuth } from "../src/engine/mcp-oauth.js";
 import { convertInstructionFormat, lintAgentInstructions, SAMPLE_BLOATED_AGENTS_MD } from "../src/engine/agents-md.js";
 import { classifyArdMediaType, migrateAiCatalogToArd, SAMPLE_LEGACY_AI_CATALOG, validateArdManifest } from "../src/engine/ard.js";
@@ -260,4 +260,64 @@ test("Task 1 RED->GREEN: BOM detection, constructor key, CJK tokens, ARD Lightho
     entries: [{ displayName: "No ID", type: "application/mcp-server-card+json", url: "https://api.acme.dev/c" }],
   }), "https://api.acme.dev/foo");
   assert.equal(JSON.parse(migUrlDom.migratedJson).entries[0].identifier, "urn:air:api.acme.dev:no-id");
+});
+
+test("Task 2 RED->GREEN: RFC 9309 exact token match, full URL + % decoding, CRLF guards, bot list, multi-challenge OAuth & CIMD", () => {
+  // #7 User-agent: Claude MUST NOT match ClaudeBot / Claude-User / Claude-SearchBot
+  const claudeRobots = "User-agent: Claude\nDisallow: /\n\nUser-agent: *\nAllow: /\n";
+  const cSim = simulateRobots(claudeRobots, "/docs");
+  assert.equal(cSim.results.find((r) => r.token === "ClaudeBot").allowed, true);
+  assert.equal(cSim.results.find((r) => r.token === "Claude-User").allowed, true);
+  assert.equal(cSim.results.find((r) => r.token === "Claude-SearchBot").allowed, true);
+
+  // #8 Full URL pasted as path + percent-encoded path matching
+  const encRobots = "User-agent: *\nDisallow: /private/secret%20doc\n";
+  const encSim = simulateRobots(encRobots, "https://example.com/private/secret doc");
+  assert.equal(encSim.path, "/private/secret doc");
+  assert.equal(encSim.results.find((r) => r.token === "Googlebot").allowed, false);
+
+  // #9 Domain with https:// and newline CRLF injection prevented in robots & MCP templates
+  const genRob = generateRobotsTxt({ domain: "https://acme.dev/path\nDisallow: /injected" });
+  assert.equal(genRob.includes("https://https://"), false);
+  assert.equal(genRob.includes("/injected"), false);
+  assert.ok(genRob.includes("Agentmap: https://acme.dev/.well-known/ard.json"));
+
+  const genOauth = generateRfc9728Template({ domain: "https://mcp.acme.dev\r\nX-Evil: 1", mcpPath: "/mcp\r\nEvil: 2", issuer: "https://auth.acme.dev\r\nEvil: 3" });
+  assert.equal(genOauth.wwwAuthenticateHeader.includes("https://https://"), false);
+  assert.equal(/[\r\n]/.test(genOauth.wwwAuthenticateHeader), false);
+  assert.equal(genOauth.wwwAuthenticateHeader.includes("X-Evil"), false);
+
+  // #18 Missing bots added & live-user fetchers flagged mayIgnoreRobots
+  const tokens = new Set(AI_BOTS.map((b) => b.token));
+  for (const t of ["OAI-AdsBot", "Meta-WebIndexer", "Meta-ExternalFetcher", "Claude-Agent"]) {
+    assert.ok(tokens.has(t), `Missing bot ${t}`);
+  }
+  assert.equal(AI_BOTS.find((b) => b.token === "ChatGPT-User").mayIgnoreRobots, true);
+  assert.equal(AI_BOTS.find((b) => b.token === "Meta-ExternalFetcher").mayIgnoreRobots, true);
+
+  // #14 CIMD custom schemes (claude://, cursor://), localhost without path, reject userinfo/dot-segments/client_secret, multi-challenge WWW-Authenticate
+  const nativeCimd = validateMcpOAuth(JSON.stringify({
+    client_id: "https://app.example/oauth/client.json",
+    client_name: "Native Client",
+    redirect_uris: ["claude://oauth/callback", "cursor://auth/cb", "http://localhost:8080"],
+    token_endpoint_auth_method: "none",
+  }), "cimd");
+  assert.equal(nativeCimd.ok, true);
+
+  const badCimd2 = validateMcpOAuth(JSON.stringify({
+    client_id: "https://user:pass@app.example/oauth/../client.json",
+    client_name: "Evil Client",
+    client_secret: "leaked-secret",
+    redirect_uris: ["https://user:pass@app.example/cb"],
+    token_endpoint_auth_method: "none",
+  }), "cimd");
+  assert.equal(badCimd2.ok, false);
+  const bcCodes = new Set(badCimd2.errors.map((e) => e.code));
+  assert.ok(bcCodes.has("URL_USERINFO_FORBIDDEN"));
+  assert.ok(bcCodes.has("URL_DOT_SEGMENT_FORBIDDEN"));
+  assert.ok(bcCodes.has("CIMD_CLIENT_SECRET_PROPERTY_FORBIDDEN"));
+
+  // Multi-challenge WWW-Authenticate (Basic + Bearer with resource_metadata)
+  const multiHdr = validateMcpOAuth('WWW-Authenticate: Basic realm="legacy", Bearer realm="mcp", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp", scope="mcp:read"');
+  assert.equal(multiHdr.ok, true);
 });

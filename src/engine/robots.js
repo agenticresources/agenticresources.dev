@@ -1,44 +1,81 @@
 /**
  * RFC 9309 AI Crawler robots.txt Effective-Rule Simulator + Content-Signal & Agentmap Builder.
- * Uses a mathematically O(n*m) iterative wildcard matcher (zero RegExp backtracking / zero ReDoS).
+ * - Exact case-insensitive RFC 9309 product token matching (never prefix-hijacks sibling bots)
+ * - ReDoS-proof O(n*m) iterative wildcard matcher
+ * - Percent-decoding & full-URL path normalization
+ * - Domain sanitization preventing https://https:// and CRLF directive injection
  */
 
-import { MAX_TEXT_BYTES, utf8Bytes } from "./security.js";
+import { MAX_TEXT_BYTES, normalizeDomain, utf8Bytes } from "./security.js";
 
 export const AI_BOTS = [
-  { token: "OAI-SearchBot", org: "OpenAI", role: "search", desc: "Indexes pages for ChatGPT Search citations" },
-  { token: "ChatGPT-User", org: "OpenAI", role: "live_fetch", desc: "On-demand user-triggered browsing in ChatGPT" },
-  { token: "PerplexityBot", org: "Perplexity", role: "search", desc: "Indexes web pages for Perplexity search" },
-  { token: "Perplexity-User", org: "Perplexity", role: "live_fetch", desc: "Live user-triggered fetches from Perplexity" },
-  { token: "Claude-SearchBot", org: "Anthropic", role: "search", desc: "Search indexing for Claude web search" },
-  { token: "Claude-User", org: "Anthropic", role: "live_fetch", desc: "Live user-triggered URL fetches in Claude" },
-  { token: "DuckAssistBot", org: "DuckDuckGo", role: "search", desc: "Live answer retrieval for DuckAssist" },
-  { token: "MistralAI-User", org: "Mistral", role: "live_fetch", desc: "User-triggered fetches in Le Chat" },
-  { token: "Applebot", org: "Apple", role: "search", desc: "Siri / Spotlight / Apple search indexing" },
-  { token: "Googlebot", org: "Google", role: "search", desc: "Google Search & AI Overviews indexing" },
-  { token: "GPTBot", org: "OpenAI", role: "training", desc: "Model training crawler (separate from OAI-SearchBot)" },
-  { token: "ClaudeBot", org: "Anthropic", role: "training", desc: "Anthropic bulk web crawler" },
-  { token: "Google-Extended", org: "Google", role: "training", desc: "Controls Gemini training/grounding opt-out (does not block Google Search)" },
-  { token: "Applebot-Extended", org: "Apple", role: "training", desc: "Controls Apple Intelligence training opt-out" },
-  { token: "CCBot", org: "Common Crawl", role: "training", desc: "Open web corpus widely used for LLM pretraining" },
-  { token: "Bytespider", org: "ByteDance", role: "training", desc: "ByteDance LLM / search crawler" },
-  { token: "Meta-ExternalAgent", org: "Meta", role: "training", desc: "Meta AI training and indexing crawler" },
-  { token: "Amazonbot", org: "Amazon", role: "training", desc: "Alexa / Amazon AI indexing & training" },
-  { token: "cohere-ai", org: "Cohere", role: "training", desc: "Cohere retrieval & training crawler" },
-  { token: "Diffbot", org: "Diffbot", role: "training", desc: "Structured knowledge-graph scraper" },
+  // Live Search & Retrieval
+  { token: "OAI-SearchBot", org: "OpenAI", role: "search", mayIgnoreRobots: false, desc: "Indexes pages for ChatGPT Search citations" },
+  { token: "OAI-AdsBot", org: "OpenAI", role: "search", mayIgnoreRobots: false, desc: "Checks landing pages for OpenAI ad quality" },
+  { token: "ChatGPT-User", org: "OpenAI", role: "live_fetch", mayIgnoreRobots: true, desc: "On-demand user-triggered browsing in ChatGPT (may bypass robots.txt on explicit user request)" },
+  { token: "PerplexityBot", org: "Perplexity", role: "search", mayIgnoreRobots: false, desc: "Indexes web pages for Perplexity search" },
+  { token: "Perplexity-User", org: "Perplexity", role: "live_fetch", mayIgnoreRobots: true, desc: "Live user-triggered fetches from Perplexity (may bypass robots.txt on explicit user request)" },
+  { token: "Claude-SearchBot", org: "Anthropic", role: "search", mayIgnoreRobots: false, desc: "Search indexing for Claude web search" },
+  { token: "Claude-User", org: "Anthropic", role: "live_fetch", mayIgnoreRobots: true, desc: "Live user-triggered URL fetches in Claude (may bypass robots.txt on explicit user request)" },
+  { token: "Claude-Agent", org: "Anthropic", role: "live_fetch", mayIgnoreRobots: true, desc: "Autonomous user-delegated agent browsing in Claude" },
+  { token: "DuckAssistBot", org: "DuckDuckGo", role: "search", mayIgnoreRobots: false, desc: "Live answer retrieval for DuckAssist" },
+  { token: "MistralAI-User", org: "Mistral", role: "live_fetch", mayIgnoreRobots: true, desc: "User-triggered fetches in Le Chat (may bypass robots.txt on explicit user request)" },
+  { token: "Meta-WebIndexer", org: "Meta", role: "search", mayIgnoreRobots: false, desc: "Meta AI search indexing crawler" },
+  { token: "Meta-ExternalFetcher", org: "Meta", role: "live_fetch", mayIgnoreRobots: true, desc: "User-initiated live fetcher for Meta AI (explicitly documents bypassing robots.txt)" },
+  { token: "Applebot", org: "Apple", role: "search", mayIgnoreRobots: false, desc: "Siri / Spotlight / Apple search indexing" },
+  { token: "Googlebot", org: "Google", role: "search", mayIgnoreRobots: false, desc: "Google Search & AI Overviews indexing" },
+  // Training & Bulk Crawlers
+  { token: "GPTBot", org: "OpenAI", role: "training", mayIgnoreRobots: false, desc: "Model training crawler (separate from OAI-SearchBot)" },
+  { token: "ClaudeBot", org: "Anthropic", role: "training", mayIgnoreRobots: false, desc: "Anthropic bulk web crawler" },
+  { token: "Google-Extended", org: "Google", role: "training", mayIgnoreRobots: false, desc: "Controls Gemini training/grounding opt-out (does not block Google Search)" },
+  { token: "Applebot-Extended", org: "Apple", role: "training", mayIgnoreRobots: false, desc: "Controls Apple Intelligence training opt-out" },
+  { token: "CCBot", org: "Common Crawl", role: "training", mayIgnoreRobots: false, desc: "Open web corpus widely used for LLM pretraining" },
+  { token: "Bytespider", org: "ByteDance", role: "training", mayIgnoreRobots: false, desc: "ByteDance LLM / search crawler" },
+  { token: "Meta-ExternalAgent", org: "Meta", role: "training", mayIgnoreRobots: false, desc: "Meta AI training and indexing crawler" },
+  { token: "Amazonbot", org: "Amazon", role: "training", mayIgnoreRobots: false, desc: "Alexa / Amazon AI indexing & training" },
+  { token: "cohere-ai", org: "Cohere", role: "training", mayIgnoreRobots: false, desc: "Cohere retrieval & training crawler" },
+  { token: "Diffbot", org: "Diffbot", role: "training", mayIgnoreRobots: false, desc: "Structured knowledge-graph scraper" },
 ];
 
 /**
+ * Normalize a pasted path OR full URL and decode unreserved/UTF-8 percent-encodings per RFC 9309 §2.2.2.
+ */
+function normalizeTargetPath(rawPath) {
+  let s = String(rawPath || "/").trim();
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      s = `${u.pathname}${u.search}`;
+    } catch {
+      // fall through
+    }
+  }
+  if (!s.startsWith("/")) s = "/" + s;
+  return safePercentDecode(s);
+}
+
+function safePercentDecode(str) {
+  try {
+    return decodeURI(str).replace(/%20/gi, " ");
+  } catch {
+    return str.replace(/%([0-9a-fA-F]{2})/g, (m, hex) => {
+      const code = parseInt(hex, 16);
+      // Decode unreserved & printable non-delim ASCII safely
+      return code >= 0x20 && code <= 0x7e && code !== 0x2f && code !== 0x3f && code !== 0x23 ? String.fromCharCode(code) : m;
+    });
+  }
+}
+
+/**
  * ReDoS-proof O(n*m) RFC 9309 wildcard matcher (* matches 0+ chars, trailing $ anchors end).
- * Collapses consecutive '*' and uses standard two-pointer star-backtracking.
  */
 export function matchRobotsPattern(pattern, targetPath) {
   if (!pattern) return false;
-  const anchoredEnd = pattern.endsWith("$");
-  const rawPat = anchoredEnd ? pattern.slice(0, -1) : pattern;
-  // Collapse consecutive wildcards and append implicit trailing '*' when unanchored
+  const normPat = safePercentDecode(pattern);
+  const anchoredEnd = normPat.endsWith("$");
+  const rawPat = anchoredEnd ? normPat.slice(0, -1) : normPat;
   const pat = rawPat.replace(/\*+/g, "*") + (anchoredEnd ? "" : "*");
-  const text = String(targetPath || "");
+  const text = safePercentDecode(String(targetPath || ""));
 
   let pi = 0;
   let ti = 0;
@@ -118,35 +155,28 @@ function parseRobotsGroups(raw) {
 
 function evaluateBotOnPath(groups, botToken, targetPath) {
   const tokenLower = botToken.toLowerCase();
-  let bestLen = -1;
-  let matchingRules = [];
-  let matchedAgent = null;
+  // RFC 9309 §2.2.1: exact case-insensitive product token match; fallback to "*" wildcard group
+  let exactRules = [];
+  let wildcardRules = [];
+  let matchedExact = false;
+  let matchedWildcard = false;
 
   for (const g of groups) {
-    let groupBest = -1;
-    let groupAgent = null;
-    for (const ua of g.agents) {
-      if (ua === "*") {
-        if (groupBest < 0) {
-          groupBest = 0;
-          groupAgent = "*";
-        }
-      } else if (tokenLower.startsWith(ua) && ua.length > groupBest) {
-        groupBest = ua.length;
-        groupAgent = ua;
-      }
+    if (g.agents.includes(tokenLower)) {
+      matchedExact = true;
+      exactRules.push(...g.rules);
     }
-    if (groupBest > bestLen) {
-      bestLen = groupBest;
-      matchingRules = [...g.rules];
-      matchedAgent = groupAgent;
-    } else if (groupBest === bestLen && groupBest >= 0) {
-      matchingRules.push(...g.rules);
+    if (g.agents.includes("*")) {
+      matchedWildcard = true;
+      wildcardRules.push(...g.rules);
     }
   }
 
-  if (bestLen < 0) {
-    return { allowed: true, matchedAgent: "(none — default allow)", matchedRule: null };
+  const matchingRules = matchedExact ? exactRules : (matchedWildcard ? wildcardRules : null);
+  const matchedAgent = matchedExact ? tokenLower : (matchedWildcard ? "*" : "(none — default allow)");
+
+  if (!matchingRules) {
+    return { allowed: true, matchedAgent, matchedRule: null };
   }
 
   let winningRule = null;
@@ -160,7 +190,7 @@ function evaluateBotOnPath(groups, botToken, targetPath) {
       continue;
     }
     if (matchRobotsPattern(r.pattern, targetPath)) {
-      const len = r.pattern.length;
+      const len = safePercentDecode(r.pattern).length;
       if (len > winningLen || (len === winningLen && r.type === "allow")) {
         winningLen = len;
         winningRule = { ...r, effective: r.type };
@@ -178,7 +208,7 @@ export function simulateRobots(rawText, targetPath = "/") {
   if (bytes > MAX_TEXT_BYTES) {
     return { ok: false, code: "PAYLOAD_TOO_LARGE", message: `robots.txt exceeds ${MAX_TEXT_BYTES} bytes.` };
   }
-  const path = targetPath.startsWith("/") ? targetPath : "/" + targetPath;
+  const path = normalizeTargetPath(targetPath);
   const parsed = parseRobotsGroups(text);
   const warnings = [...parsed.warnings];
 
@@ -212,6 +242,14 @@ export function simulateRobots(rawText, targetPath = "/") {
     });
   }
 
+  const blockedMayIgnore = results.filter((r) => !r.allowed && r.mayIgnoreRobots);
+  if (blockedMayIgnore.length > 0) {
+    warnings.push({
+      code: "FETCHERS_MAY_IGNORE_ROBOTS",
+      message: `Advisory: ${blockedMayIgnore.map((b) => b.token).join(", ")} are user-triggered live fetchers that may bypass robots.txt on explicit user requests — enforce access at WAF/auth layer if sensitive.`,
+    });
+  }
+
   return {
     ok: true,
     bytes,
@@ -239,6 +277,10 @@ export function generateRobotsTxt({
   includeAgentmap = true,
   includeSitemap = true,
 } = {}) {
+  // Take first line only and normalize domain to prevent https://https:// and CRLF directive injection
+  const firstLine = String(domain || "").split(/[\r\n]/)[0];
+  const cleanDom = normalizeDomain(firstLine) || "example.com";
+
   const lines = [
     `# Generated locally by agenticresources.dev/robots-ai/`,
     `# Spec reference: https://agenticweb.wiki/protocols/ai-crawler-tokens-robots/`,
@@ -277,10 +319,10 @@ export function generateRobotsTxt({
   lines.push("");
 
   if (includeAgentmap) {
-    lines.push(`Agentmap: https://${domain}/.well-known/ard.json`);
+    lines.push(`Agentmap: https://${cleanDom}/.well-known/ard.json`);
   }
   if (includeSitemap) {
-    lines.push(`Sitemap: https://${domain}/sitemap.xml`);
+    lines.push(`Sitemap: https://${cleanDom}/sitemap.xml`);
   }
   return lines.join("\n") + "\n";
 }

@@ -1,21 +1,70 @@
 /**
  * MCP OAuth 2.1 / July 2026 MCP Authorization Revision (2026-07-28)
- * RFC 9728 Protected Resource Metadata (incl. path-scoped URLs & exact URI matching),
- * RFC 8414 / OIDC Discovery, 401/403 WWW-Authenticate (incl. insufficient_scope step-up),
- * and OAuth CIMD (SEP-991) Pre-Flight Debugger & Config Generator.
+ * RFC 9728 Protected Resource Metadata, RFC 8414 / OIDC Discovery,
+ * multi-challenge 401/403 WWW-Authenticate (incl. insufficient_scope step-up),
+ * and OAuth CIMD (SEP-991) Pre-Flight Debugger & CRLF-safe Config Generator.
  */
 
-import { isValidHttpsUrl, safeJsonParse, scanHostileText } from "./security.js";
+import { isValidHttpsUrl, normalizeDomain, safeJsonParse, scanHostileText } from "./security.js";
 
-function parseAuthParams(challengeStr) {
-  const params = new Map();
-  // Matches both quoted key="value" and unquoted key=token per RFC 9110 §11.2
-  const re = /([a-zA-Z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,]+))/g;
-  let m;
-  while ((m = re.exec(challengeStr)) !== null) {
-    params.set(m[1].toLowerCase(), m[2] !== undefined ? m[2] : m[3]);
+function checkUrlHygiene(rawUrl, fieldPath, errors) {
+  if (typeof rawUrl !== "string") return;
+  try {
+    const u = new URL(rawUrl);
+    if (u.username || u.password) {
+      errors.push({ code: "URL_USERINFO_FORBIDDEN", path: fieldPath, message: `URL in \`${fieldPath}\` must not contain embedded userinfo (\`user:pass@\`).` });
+    }
+    // Check raw string BEFORE URL normalization removes dot-segments
+    const pathPart = rawUrl.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, "").split(/[?#]/)[0];
+    if (/(?:^|\/)\.\.?(?:\/|$)/.test(pathPart)) {
+      errors.push({ code: "URL_DOT_SEGMENT_FORBIDDEN", path: fieldPath, message: `URL in \`${fieldPath}\` must not contain dot-segments (\`/./\` or \`/../\`).` });
+    }
+  } catch {
+    // caller handles invalid URL
   }
-  return params;
+}
+
+/**
+ * Splits a WWW-Authenticate header containing one or more challenges (e.g. Basic ..., Bearer ...)
+ * and extracts the Bearer challenge parameters cleanly (quoted or unquoted).
+ */
+function parseBearerChallenges(rawHeader) {
+  const lines = String(rawHeader || "").split(/\r?\n/).map((l) => l.replace(/^www-authenticate\s*:\s*/i, "").trim()).filter(Boolean);
+  const full = lines.join(", ");
+  // Find every `Bearer` challenge boundary (start of string or preceded by `,` outside quotes)
+  const bearerChallenges = [];
+  let inQuotes = false;
+  const starts = [];
+  for (let i = 0; i < full.length; i++) {
+    const ch = full[i];
+    if (ch === '"' && full[i - 1] !== "\\") inQuotes = !inQuotes;
+    if (!inQuotes) {
+      if ((i === 0 || full[i - 1] === ",") && /^\s*([A-Za-z][A-Za-z0-9!#$%&'*+\-.^_`|~]*)(?:\s|$)/.test(full.slice(i))) {
+        const m = full.slice(i).match(/^\s*([A-Za-z][A-Za-z0-9!#$%&'*+\-.^_`|~]*)(?=\s|,|$)/);
+        if (m) {
+          // Skip param key=value tokens like `scope=...`
+          const after = full.slice(i + m[0].length);
+          if (!/^\s*=/.test(after)) {
+            starts.push({ scheme: m[1].toLowerCase(), idx: i + m[0].length, rawStart: i });
+          }
+        }
+      }
+    }
+  }
+
+  for (let s = 0; s < starts.length; s++) {
+    if (starts[s].scheme !== "bearer") continue;
+    const end = s + 1 < starts.length ? starts[s + 1].rawStart : full.length;
+    const slice = full.slice(starts[s].idx, end).replace(/,\s*$/, "");
+    const params = new Map();
+    const re = /([a-zA-Z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,]+))/g;
+    let m;
+    while ((m = re.exec(slice)) !== null) {
+      params.set(m[1].toLowerCase(), m[2] !== undefined ? m[2] : m[3]);
+    }
+    bearerChallenges.push(params);
+  }
+  return bearerChallenges;
 }
 
 export function expectedRfc9728Path(resourceUrl) {
@@ -26,6 +75,27 @@ export function expectedRfc9728Path(resourceUrl) {
   } catch {
     return "";
   }
+}
+
+function isValidRedirectUri(uri) {
+  if (typeof uri !== "string" || uri.includes("*") || /[\r\n\s]/.test(uri)) return { ok: false, reason: "wildcard" };
+  let u;
+  try {
+    u = new URL(uri);
+  } catch {
+    return { ok: false, reason: "invalid" };
+  }
+  if (u.username || u.password) return { ok: false, reason: "userinfo" };
+  if (u.protocol === "https:") return { ok: true };
+  // RFC 8252 §7.3 loopback redirect (with or without path/port)
+  if (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "[::1]")) {
+    return { ok: true };
+  }
+  // RFC 8252 §7.1 private-use custom URI schemes for native apps (e.g. claude://, cursor://, com.example.app://)
+  if (/^[a-z][a-z0-9+.-]+:$/.test(u.protocol) && !["http:", "javascript:", "data:", "vbscript:", "file:"].includes(u.protocol)) {
+    return { ok: true };
+  }
+  return { ok: false, reason: "insecure" };
 }
 
 export function validateMcpOAuth(rawText, mode = "auto") {
@@ -41,20 +111,22 @@ export function validateMcpOAuth(rawText, mode = "auto") {
     (h.severity === "error" ? errors : warnings).push({ code: h.code, path: "$", message: h.message });
   }
 
-  // Detect WWW-Authenticate header mode (401 initial challenge OR 403 insufficient_scope step-up)
-  if (mode === "www-authenticate" || (mode === "auto" && (/^www-authenticate\s*:/i.test(text) || /^bearer\b/i.test(text)))) {
-    const headerVal = text.replace(/^www-authenticate\s*:\s*/i, "").trim();
-    if (!/^bearer\b/i.test(headerVal)) {
-      errors.push({ code: "MISSING_BEARER_SCHEME", path: "WWW-Authenticate", message: "MCP OAuth 2.1 challenges must use the `Bearer` auth scheme." });
+  const looksLikeAuthHeader = /^www-authenticate\s*:/i.test(text) || /^(?:bearer|basic)\b/i.test(text);
+  if (mode === "www-authenticate" || (mode === "auto" && looksLikeAuthHeader)) {
+    const bearers = parseBearerChallenges(text);
+    if (bearers.length === 0) {
+      errors.push({ code: "MISSING_BEARER_SCHEME", path: "WWW-Authenticate", message: "MCP OAuth 2.1 challenges must include a `Bearer` auth scheme challenge." });
+      return { ok: false, detectedType: "www-authenticate", errors, warnings, info };
     }
-    const params = parseAuthParams(headerVal);
+    // Use the Bearer challenge containing resource_metadata or insufficient_scope, else first Bearer
+    const params = bearers.find((p) => p.has("resource_metadata") || p.get("error") === "insufficient_scope") || bearers[0];
     const errVal = params.get("error") || "";
     const rmVal = params.get("resource_metadata") || "";
     const scopeVal = params.get("scope") || "";
     const isStepUp = errVal === "insufficient_scope";
 
     if (isStepUp) {
-      info.push("Detected MCP 2026-07-28 HTTP 403 step-up authorization challenge (`error=\"insufficient_scope\"`).");
+      info.push('Detected MCP 2026-07-28 HTTP 403 step-up authorization challenge (`error="insufficient_scope"`).');
       if (!scopeVal) {
         errors.push({
           code: "STEP_UP_MISSING_SCOPE",
@@ -62,8 +134,12 @@ export function validateMcpOAuth(rawText, mode = "auto") {
           message: 'HTTP 403 `error="insufficient_scope"` step-up challenges MUST include `scope="..."` naming the additional scope(s) required.',
         });
       }
-      if (rmVal && !isValidHttpsUrl(rmVal)) {
-        errors.push({ code: "INVALID_RESOURCE_METADATA_URL", path: "WWW-Authenticate.resource_metadata", message: "`resource_metadata` must be a valid HTTPS URL." });
+      if (rmVal) {
+        if (!isValidHttpsUrl(rmVal)) {
+          errors.push({ code: "INVALID_RESOURCE_METADATA_URL", path: "WWW-Authenticate.resource_metadata", message: "`resource_metadata` must be a valid HTTPS URL." });
+        } else {
+          checkUrlHygiene(rmVal, "WWW-Authenticate.resource_metadata", errors);
+        }
       }
     } else {
       if (!rmVal) {
@@ -73,12 +149,9 @@ export function validateMcpOAuth(rawText, mode = "auto") {
           message: 'RFC 9728 / MCP OAuth requires `resource_metadata="https://<host>/.well-known/oauth-protected-resource[/path]"` in 401 challenges.',
         });
       } else if (!isValidHttpsUrl(rmVal)) {
-        errors.push({
-          code: "INVALID_RESOURCE_METADATA_URL",
-          path: "WWW-Authenticate.resource_metadata",
-          message: "`resource_metadata` must be a valid HTTPS URL (not http:// or relative path).",
-        });
+        errors.push({ code: "INVALID_RESOURCE_METADATA_URL", path: "WWW-Authenticate.resource_metadata", message: "`resource_metadata` must be a valid HTTPS URL." });
       } else {
+        checkUrlHygiene(rmVal, "WWW-Authenticate.resource_metadata", errors);
         info.push(`resource_metadata points to ${rmVal}`);
       }
       if (!scopeVal) {
@@ -110,9 +183,9 @@ export function validateMcpOAuth(rawText, mode = "auto") {
 
   let detected = mode;
   if (detected === "auto") {
-    if ("resource" in doc || "authorization_servers" in doc) detected = "rfc9728";
-    else if ("client_id" in doc || "redirect_uris" in doc) detected = "cimd";
-    else if ("issuer" in doc || "authorization_endpoint" in doc || "token_endpoint" in doc) detected = "rfc8414";
+    if (Object.hasOwn(doc, "resource") || Object.hasOwn(doc, "authorization_servers")) detected = "rfc9728";
+    else if (Object.hasOwn(doc, "client_id") || Object.hasOwn(doc, "redirect_uris")) detected = "cimd";
+    else if (Object.hasOwn(doc, "issuer") || Object.hasOwn(doc, "authorization_endpoint") || Object.hasOwn(doc, "token_endpoint")) detected = "rfc8414";
     else detected = "rfc9728";
   }
 
@@ -124,6 +197,7 @@ export function validateMcpOAuth(rawText, mode = "auto") {
         message: "RFC 9728 requires `resource` to be the exact canonical HTTPS URL of your MCP endpoint (RFC 8707 resource indicator).",
       });
     } else {
+      checkUrlHygiene(doc.resource, "/resource", errors);
       if (doc.resource.includes("#")) {
         errors.push({ code: "RFC9728_FRAGMENT_IN_RESOURCE", path: "/resource", message: "`resource` URL must not contain a `#fragment`." });
       }
@@ -136,7 +210,7 @@ export function validateMcpOAuth(rawText, mode = "auto") {
         });
       }
       const expected = expectedRfc9728Path(doc.resource);
-      info.push(`Path-scoped RFC 9728 discovery location for this resource: ${expected} (also consider root /.well-known/oauth-protected-resource fallback).`);
+      info.push(`Path-scoped RFC 9728 discovery location for this resource: ${expected} (plus root /.well-known/oauth-protected-resource fallback).`);
     }
 
     if (!Array.isArray(doc.authorization_servers) || doc.authorization_servers.length === 0) {
@@ -149,6 +223,8 @@ export function validateMcpOAuth(rawText, mode = "auto") {
       doc.authorization_servers.forEach((u, idx) => {
         if (!isValidHttpsUrl(u)) {
           errors.push({ code: "INVALID_AUTH_SERVER_URL", path: `/authorization_servers/${idx}`, message: "Authorization server issuer must be an HTTPS URL." });
+        } else {
+          checkUrlHygiene(u, `/authorization_servers/${idx}`, errors);
         }
       });
     }
@@ -175,6 +251,8 @@ export function validateMcpOAuth(rawText, mode = "auto") {
     for (const field of ["issuer", "authorization_endpoint", "token_endpoint"]) {
       if (!isValidHttpsUrl(doc[field])) {
         errors.push({ code: `RFC8414_INVALID_${field.toUpperCase()}`, path: `/${field}`, message: `\`${field}\` must be a valid HTTPS URL.` });
+      } else {
+        checkUrlHygiene(doc[field], `/${field}`, errors);
       }
     }
     const pkce = Array.isArray(doc.code_challenge_methods_supported) ? doc.code_challenge_methods_supported : [];
@@ -208,7 +286,7 @@ export function validateMcpOAuth(rawText, mode = "auto") {
         message: "Open DCR (`/register`) accepts unauthenticated writes and lets any caller spoof client names. Prefer SEP-991 `client_id_metadata_document_supported: true` (CIMD).",
       });
     }
-    info.push("MCP clients check RFC 8414 `/.well-known/oauth-authorization-server` and fall back to OIDC `/.well-known/openid-configuration` (with path insertion for path-scoped issuers).");
+    info.push("MCP clients check RFC 8414 `/.well-known/oauth-authorization-server` and fall back to OIDC `/.well-known/openid-configuration`.");
   } else if (detected === "cimd") {
     if (!isValidHttpsUrl(doc.client_id)) {
       errors.push({
@@ -217,6 +295,7 @@ export function validateMcpOAuth(rawText, mode = "auto") {
         message: "SEP-991 CIMD requires `client_id` to be the exact HTTPS URL where this JSON document is hosted (with a non-root path).",
       });
     } else {
+      checkUrlHygiene(doc.client_id, "/client_id", errors);
       const u = new URL(doc.client_id);
       if (u.pathname === "/" || u.pathname === "") {
         errors.push({
@@ -226,8 +305,15 @@ export function validateMcpOAuth(rawText, mode = "auto") {
         });
       }
       if (u.search || u.hash) {
-        errors.push({ code: "CIMD_QUERY_OR_FRAGMENT", path: "/client_id", message: "CIMD `client_id` URL should not include query strings or fragments." });
+        errors.push({ code: "CIMD_QUERY_OR_FRAGMENT", path: "/client_id", message: "CIMD `client_id` URL must not include query strings or fragments." });
       }
+    }
+    if (Object.hasOwn(doc, "client_secret")) {
+      errors.push({
+        code: "CIMD_CLIENT_SECRET_PROPERTY_FORBIDDEN",
+        path: "/client_secret",
+        message: "CIMD documents are publicly fetched over HTTPS — never include a `client_secret` property.",
+      });
     }
     if (typeof doc.client_name !== "string" || !doc.client_name.trim()) {
       errors.push({ code: "CIMD_MISSING_CLIENT_NAME", path: "/client_name", message: "`client_name` is required for user consent screens." });
@@ -236,10 +322,19 @@ export function validateMcpOAuth(rawText, mode = "auto") {
       errors.push({ code: "CIMD_MISSING_REDIRECT_URIS", path: "/redirect_uris", message: "`redirect_uris` must be a non-empty array of exact callback URIs." });
     } else {
       doc.redirect_uris.forEach((uri, idx) => {
-        if (typeof uri !== "string" || uri.includes("*")) {
-          errors.push({ code: "CIMD_WILDCARD_REDIRECT", path: `/redirect_uris/${idx}`, message: "Wildcard redirect URIs are forbidden (open-redirect risk)." });
-        } else if (!/^https:\/\//.test(uri) && !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//.test(uri)) {
-          errors.push({ code: "CIMD_INSECURE_REDIRECT", path: `/redirect_uris/${idx}`, message: "Redirect URI must use https:// (or loopback http://127.0.0.1 / http://localhost for native clients)." });
+        const chk = isValidRedirectUri(uri);
+        if (!chk.ok) {
+          if (chk.reason === "wildcard") {
+            errors.push({ code: "CIMD_WILDCARD_REDIRECT", path: `/redirect_uris/${idx}`, message: "Wildcard redirect URIs are forbidden (open-redirect risk)." });
+          } else if (chk.reason === "userinfo") {
+            errors.push({ code: "URL_USERINFO_FORBIDDEN", path: `/redirect_uris/${idx}`, message: "Redirect URI must not contain userinfo (`user:pass@`)." });
+          } else {
+            errors.push({
+              code: "CIMD_INSECURE_REDIRECT",
+              path: `/redirect_uris/${idx}`,
+              message: "Redirect URI must use https://, RFC 8252 loopback http://127.0.0.1|localhost, or a private-use native scheme (e.g. claude://, cursor://).",
+            });
+          }
         }
       });
     }
@@ -260,17 +355,22 @@ export function validateMcpOAuth(rawText, mode = "auto") {
 }
 
 export function generateRfc9728Template({ domain = "mcp.example.com", mcpPath = "/mcp", issuer = "https://auth.example.com" } = {}) {
-  const cleanPath = mcpPath.startsWith("/") ? mcpPath.replace(/\/+$/, "") || "/" : "/" + mcpPath.replace(/\/+$/, "");
-  const resource = `https://${domain}${cleanPath === "/" ? "" : cleanPath}`;
+  const cleanDom = normalizeDomain(String(domain || "").split(/[\r\n]/)[0]) || "mcp.example.com";
+  const rawPath = String(mcpPath || "/mcp").split(/[\r\n]/)[0].trim().replace(/["\s]/g, "");
+  const cleanPath = rawPath.startsWith("/") ? (rawPath.replace(/\/+$/, "") || "/") : ("/" + rawPath.replace(/\/+$/, ""));
+  const rawIssuer = String(issuer || "").split(/[\r\n]/)[0].trim();
+  const cleanIssuer = isValidHttpsUrl(rawIssuer) ? rawIssuer : "https://auth.example.com";
+
+  const resource = `https://${cleanDom}${cleanPath === "/" ? "" : cleanPath}`;
   const prmUrl = expectedRfc9728Path(resource);
   return {
     resourceMetadataPath: new URL(prmUrl).pathname,
     resourceMetadataJson: JSON.stringify({
       resource,
-      authorization_servers: [issuer],
+      authorization_servers: [cleanIssuer],
       scopes_supported: ["mcp:read", "mcp:tools"],
       bearer_methods_supported: ["header"],
-      resource_documentation: `https://${domain}/docs`,
+      resource_documentation: `https://${cleanDom}/docs`,
     }, null, 2),
     wwwAuthenticateHeader: `WWW-Authenticate: Bearer resource_metadata="${prmUrl}", scope="mcp:read"`,
     stepUpHeader: `WWW-Authenticate: Bearer error="insufficient_scope", scope="mcp:read mcp:tools", resource_metadata="${prmUrl}"`,
