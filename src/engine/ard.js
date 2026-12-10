@@ -1,15 +1,13 @@
 /**
- * ARD v0.91 Conformance Validator (aligned 1:1 with Chrome Lighthouse third-party/ard/ard.js)
- * + Legacy ai-catalog.json -> ard.json lossless migrator (preserves custom fields & flattens nested collections).
+ * ARD v0.91 Conformance Validator (aligned 1:1 with Chrome Lighthouse third-party/ard/ard.js
+ * and ard-entry.schema.json) + Lossless Legacy ai-catalog.json -> ard.json Migrator.
  */
 
-import { isValidHttpsUrl, safeJsonParse, scanHostileText } from "./security.js";
+import { isValidHttpsUrl, isValidUri, normalizeDomain, safeJsonParse, scanHostileText } from "./security.js";
 
-// Exact Chrome Lighthouse / ADR-0011 URN grammar: urn:air:<publisher>:<name>[:<kind>]
 const URN_COMPONENT = "(?:[a-zA-Z0-9._~!$&'()*+,;=@/-]|%[0-9a-fA-F]{2})+";
 const URN_REGEX = new RegExp(`^urn:air:(?<publisher>[a-zA-Z0-9.-]+):(?<name>${URN_COMPONENT})(?::(?<kind>${URN_COMPONENT}))?$`);
 
-// Exact RFC 6838 + RFC 9110 media-type parser matching Chrome Lighthouse third-party/ard/ard.js
 const RESTRICTED_NAME = "[0-9A-Za-z][0-9A-Za-z!#$&^_.+\\-]{0,126}";
 const TOKEN = "[!#$%&'*+\\-.^_`|~0-9A-Za-z]+";
 const QUOTED_STRING = '"(?:[\\t !#-\\[\\]-~]|\\\\[\\t !-~])*"';
@@ -17,6 +15,8 @@ const MEDIA_TYPE_REGEX = new RegExp(
   `^(?<type>${RESTRICTED_NAME})/(?<subtype>${RESTRICTED_NAME})(?<parameters>(?:[ \\t]*;[ \\t]*${TOKEN}[ \\t]*=[ \\t]*(?:${TOKEN}|${QUOTED_STRING}))*)$`
 );
 const MEDIA_TYPE_PARAM_REGEX = new RegExp(`[ \\t]*;[ \\t]*(?<name>${TOKEN})[ \\t]*=[ \\t]*(?<value>${TOKEN}|${QUOTED_STRING})`, "g");
+
+const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
 
 export const STANDARD_MEDIA_TYPES = [
   "application/ai-catalog+json",
@@ -55,11 +55,6 @@ const STANDARD_KEYS = new Set(STANDARD_PARSED.map((p) => JSON.stringify(p)));
 const STANDARD_BASE = new Set(STANDARD_PARSED.map(([b]) => b));
 const STANDARD_PARAMS_BY_BASE = new Map(STANDARD_PARSED.map(([b, p]) => [b, new Map(p)]));
 
-/**
- * Matches Chrome Lighthouse third-party/ard/ard.js classify_media_type() exactly.
- * Returns null (standard), { severity: "info", ... } (application/* extension, score 1.0),
- * or { severity: "warning", ... } (drops Lighthouse score to 0.9).
- */
 export function classifyArdMediaType(mediaType) {
   if (typeof mediaType !== "string") {
     return { severity: "warning", code: "INVALID_MEDIA_TYPE", message: "Media type must be a string." };
@@ -142,16 +137,21 @@ export function validateArdManifest(rawText) {
     };
   }
 
-  if ("collections" in doc) {
+  if (Object.hasOwn(doc, "collections")) {
     warnings.push({ code: "DEPRECATED_COLLECTIONS", path: "/collections", message: "Top-level `collections` is deprecated in ARD v0.91 — flatten items into `entries` (Lighthouse 0.9 warning)." });
   }
 
-  if (doc.specVersion !== undefined && doc.specVersion !== "1.0") {
-    infos.push({ code: "SPEC_VERSION_NOTE", path: "/specVersion", message: `specVersion is "${String(doc.specVersion).slice(0, 20)}"; published ARD/AI Catalog schemas expect "1.0" when present.` });
+  if (Object.hasOwn(doc, "specVersion") && doc.specVersion !== undefined) {
+    infos.push({
+      code: "SPEC_VERSION_NOTE",
+      path: "/specVersion",
+      message: `ARD v0.91 ignores top-level specVersion (transport-defined); "1.0" maintains dual compatibility with AI Catalog 1.0.`,
+    });
   }
 
-  if (doc.host && typeof doc.host === "object" && "name" in doc.host && !("displayName" in doc.host)) {
-    warnings.push({ code: "LEGACY_HOST_NAME", path: "/host/name", message: "Legacy `host.name` found — prefer `host.displayName`." });
+  // Lighthouse ignores top-level transport-defined members like `host` -> info only, not a 0.9 warning
+  if (doc.host && typeof doc.host === "object" && Object.hasOwn(doc.host, "name") && !Object.hasOwn(doc.host, "displayName")) {
+    infos.push({ code: "LEGACY_HOST_NAME", path: "/host/name", message: "Top-level `host` is ignored by ARD v0.91 (no Lighthouse penalty), though `host.displayName` is preferred for AI Catalog 1.0." });
   }
 
   if (!Array.isArray(doc.entries)) {
@@ -167,7 +167,7 @@ export function validateArdManifest(rawText) {
       return;
     }
 
-    if ("id" in entry && !("identifier" in entry)) {
+    if (Object.hasOwn(entry, "id") && !Object.hasOwn(entry, "identifier")) {
       errors.push({ code: "LEGACY_ENTRY_ID", path: `${base}/id`, message: "Legacy `id` field found — ARD requires `identifier` (`urn:air:<publisher>:<name>[:<kind>]`)." });
     } else if (typeof entry.identifier !== "string" || !entry.identifier.trim()) {
       errors.push({ code: "MISSING_IDENTIFIER", path: `${base}/identifier`, message: "Required field `identifier` is missing." });
@@ -197,18 +197,51 @@ export function validateArdManifest(rawText) {
       }
     }
 
-    // Exact Lighthouse value-or-reference rule
-    const hasUrl = "url" in entry && entry.url !== undefined;
-    const hasData = "data" in entry && entry.data !== undefined;
+    // Strict Value-or-Reference rule + ard-entry.schema.json types (url: format uri, data: object)
+    const hasUrl = Object.hasOwn(entry, "url") && entry.url !== undefined;
+    const hasData = Object.hasOwn(entry, "data") && entry.data !== undefined;
     if (hasUrl && hasData) {
       errors.push({ code: "BOTH_URL_AND_DATA", path: base, message: "Constraint violation: both `url` and `data` provided. Must provide exactly one." });
     } else if (!hasUrl && !hasData) {
       errors.push({ code: "MISSING_URL_OR_DATA", path: base, message: "Constraint violation: neither `url` nor `data` provided. Must provide exactly one." });
-    } else if (hasUrl && !isValidHttpsUrl(entry.url)) {
-      errors.push({ code: "INVALID_ENTRY_URL", path: `${base}/url`, message: "`url` must be a valid https:// URL." });
+    } else if (hasUrl) {
+      if (!isValidUri(entry.url)) {
+        errors.push({ code: "INVALID_ENTRY_URL", path: `${base}/url`, message: "`url` must be a valid URI (RFC 3986)." });
+      } else if (!isValidHttpsUrl(entry.url)) {
+        infos.push({ code: "NON_HTTPS_URL", path: `${base}/url`, message: "`url` uses non-HTTPS scheme; valid per ard-entry.schema.json (Lighthouse score unaffected), but HTTPS is strongly recommended in production." });
+      }
+    } else if (hasData && (!entry.data || typeof entry.data !== "object" || Array.isArray(entry.data))) {
+      errors.push({ code: "INVALID_INLINE_DATA", path: `${base}/data`, message: "`data` must be a JSON object per ard-entry.schema.json." });
     }
 
-    // Exact Lighthouse representativeQueries rule: non-array or non-string item is ERROR; missing or <2 / >5 is WARNING
+    // Schema type checks matching Chrome Lighthouse Ajv ArdEntry schema
+    if (Object.hasOwn(entry, "capabilities") && entry.capabilities !== undefined) {
+      if (!Array.isArray(entry.capabilities) || !entry.capabilities.every((c) => typeof c === "string")) {
+        errors.push({ code: "INVALID_CAPABILITIES_TYPE", path: `${base}/capabilities`, message: "`capabilities` must be an array of strings per ard-entry.schema.json." });
+      }
+    }
+    if (Object.hasOwn(entry, "tags") && entry.tags !== undefined) {
+      if (!Array.isArray(entry.tags) || !entry.tags.every((t) => typeof t === "string")) {
+        errors.push({ code: "INVALID_TAGS_TYPE", path: `${base}/tags`, message: "`tags` must be an array of strings per ard-entry.schema.json." });
+      }
+    }
+    if (Object.hasOwn(entry, "updatedAt") && entry.updatedAt !== undefined) {
+      if (typeof entry.updatedAt !== "string" || !ISO_DATETIME_RE.test(entry.updatedAt)) {
+        errors.push({ code: "INVALID_UPDATED_AT", path: `${base}/updatedAt`, message: "`updatedAt` must be an ISO 8601 date-time string." });
+      }
+    }
+    if (Object.hasOwn(entry, "metadata") && entry.metadata !== undefined) {
+      if (!entry.metadata || typeof entry.metadata !== "object" || Array.isArray(entry.metadata)) {
+        errors.push({ code: "INVALID_METADATA_TYPE", path: `${base}/metadata`, message: "`metadata` must be a JSON object." });
+      } else {
+        for (const [mk, mv] of Object.entries(entry.metadata)) {
+          if (mv !== null && !["string", "number", "boolean"].includes(typeof mv)) {
+            errors.push({ code: "INVALID_METADATA_VALUE", path: `${base}/metadata/${mk}`, message: "`metadata` values must be string, number, boolean, or null." });
+          }
+        }
+      }
+    }
+
     const q = entry.representativeQueries;
     if (q === undefined || q === null) {
       warnings.push({ code: "MISSING_REPRESENTATIVE_QUERIES", path: `${base}/representativeQueries`, message: "No `representativeQueries` — entry won't be indexed by ARD search (Lighthouse 0.9 warning)." });
@@ -225,9 +258,13 @@ export function validateArdManifest(rawText) {
       });
     }
 
-    if (entry.trustManifest !== undefined && entry.trustManifest !== null) {
-      if (typeof entry.trustManifest !== "object" || Array.isArray(entry.trustManifest) || typeof entry.trustManifest.identity !== "string" || !entry.trustManifest.identity.trim()) {
-        errors.push({ code: "INVALID_TRUST_MANIFEST", path: `${base}/trustManifest`, message: "`trustManifest`, when present, must be an object with a non-empty string `identity`." });
+    // Check both `TrustManifest` (schema) and `trustManifest` (Lighthouse ard.js)
+    for (const tmKey of ["trustManifest", "TrustManifest"]) {
+      if (Object.hasOwn(entry, tmKey) && entry[tmKey] !== undefined && entry[tmKey] !== null) {
+        const tm = entry[tmKey];
+        if (typeof tm !== "object" || Array.isArray(tm) || typeof tm.identity !== "string" || !tm.identity.trim()) {
+          errors.push({ code: "INVALID_TRUST_MANIFEST", path: `${base}/${tmKey}`, message: `\`${tmKey}\`, when present, must be an object with a non-empty string \`identity\`.` });
+        }
       }
     }
   });
@@ -244,43 +281,55 @@ export function validateArdManifest(rawText) {
 }
 
 /**
- * Lossless migrator: preserves unknown top-level, host, and entry fields,
- * and recursively flattens nested `collections[].entries` / `collections[].items`.
+ * Lossless migrator: strips UTF-8 BOM, preserves unknown top-level/host/entry fields,
+ * flattens nested collections, preserves existing real queries, removes stale `id`
+ * beside `identifier`, deduplicates colliding identifiers, and warns on non-object entries.
  */
 export function migrateAiCatalogToArd(rawText, fallbackDomain = "example.com") {
-  const parsed = safeJsonParse(rawText);
+  const changes = [];
+  const warnings = [];
+  let text = String(rawText ?? "");
+  if (text.charCodeAt(0) === 0xfeff) {
+    text = text.slice(1);
+    changes.push("Stripped leading UTF-8 BOM (U+FEFF)");
+  }
+
+  const parsed = safeJsonParse(text);
   if (!parsed.ok) return { ok: false, code: parsed.code, message: parsed.message };
   const src = parsed.value;
   if (!src || typeof src !== "object") return { ok: false, code: "ROOT_NOT_OBJECT", message: "Input must be a JSON object or array." };
 
-  const changes = [];
+  const cleanDomain = normalizeDomain(fallbackDomain) || "example.com";
   const collected = [];
 
-  function flattenCollections(list, inheritedTag = null) {
-    for (const node of list) {
-      if (!node || typeof node !== "object") continue;
+  function flattenNodes(list, inheritedTag = null, sourceLabel = "entries") {
+    list.forEach((node, idx) => {
+      if (!node || typeof node !== "object" || Array.isArray(node)) {
+        warnings.push(`Skipped non-object item at ${sourceLabel}[${idx}] (${node === null ? "null" : typeof node})`);
+        return;
+      }
       const tag = typeof node.name === "string" ? node.name : (typeof node.displayName === "string" ? node.displayName : inheritedTag);
       const nested = Array.isArray(node.entries) ? node.entries : (Array.isArray(node.items) ? node.items : null);
       if (nested) {
-        flattenCollections(nested, tag);
-        if (Array.isArray(node.collections)) flattenCollections(node.collections, tag);
+        flattenNodes(nested, tag, `${sourceLabel}[${idx}].entries`);
+        if (Array.isArray(node.collections)) flattenNodes(node.collections, tag, `${sourceLabel}[${idx}].collections`);
       } else {
-        collected.push({ entry: node, inheritedTag: inheritedTag });
+        collected.push({ entry: node, inheritedTag });
       }
-    }
+    });
   }
 
   let out;
   if (Array.isArray(src)) {
     out = { specVersion: "1.0" };
-    flattenCollections(src);
+    flattenNodes(src, null, "root");
     changes.push("Wrapped bare entry array into ARD root object with entries[]");
   } else {
     out = { ...src, specVersion: "1.0" };
-    if (src.specVersion !== "1.0") changes.push(`Normalized specVersion -> "1.0"`);
+    if (src.specVersion !== "1.0") changes.push('Normalized specVersion -> "1.0"');
     if (src.host && typeof src.host === "object" && !Array.isArray(src.host)) {
       const nextHost = { ...src.host };
-      if ("name" in nextHost && !("displayName" in nextHost)) {
+      if (Object.hasOwn(nextHost, "name") && !Object.hasOwn(nextHost, "displayName")) {
         nextHost.displayName = nextHost.name;
         delete nextHost.name;
         changes.push("Renamed host.name -> host.displayName (preserved all other host fields)");
@@ -288,26 +337,31 @@ export function migrateAiCatalogToArd(rawText, fallbackDomain = "example.com") {
       out.host = nextHost;
     }
     if (Array.isArray(src.entries)) {
-      for (const e of src.entries) collected.push({ entry: e, inheritedTag: null });
+      flattenNodes(src.entries, null, "entries");
     }
     if (Array.isArray(src.collections)) {
       const before = collected.length;
-      flattenCollections(src.collections);
+      flattenNodes(src.collections, null, "collections");
       delete out.collections;
       changes.push(`Flattened ${collected.length - before} nested entry(ies) from deprecated collections[] into entries[]`);
     }
   }
 
+  const usedIds = new Set();
   out.entries = collected.map(({ entry: e, inheritedTag }, idx) => {
     const item = { ...e };
     if (!item["@context"]) {
       item["@context"] = "https://agenticresourcediscovery.org/context/v1";
       changes.push(`Entry[${idx}]: added @context`);
     }
-    if ("id" in item && !("identifier" in item)) {
-      item.identifier = item.id;
+    if (Object.hasOwn(item, "id")) {
+      if (!Object.hasOwn(item, "identifier") || !item.identifier) {
+        item.identifier = item.id;
+        changes.push(`Entry[${idx}]: renamed id -> identifier`);
+      } else {
+        changes.push(`Entry[${idx}]: removed redundant legacy id alongside identifier`);
+      }
       delete item.id;
-      changes.push(`Entry[${idx}]: renamed id -> identifier`);
     }
     if (typeof item.identifier === "string" && item.identifier.startsWith("urn:ai:")) {
       item.identifier = item.identifier.replace(/^urn:ai:/, "urn:air:");
@@ -315,9 +369,22 @@ export function migrateAiCatalogToArd(rawText, fallbackDomain = "example.com") {
     }
     if (typeof item.identifier !== "string" || !URN_REGEX.test(item.identifier)) {
       const slug = String(item.displayName || item.name || `resource-${idx + 1}`).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-      item.identifier = `urn:air:${fallbackDomain}:${slug || `resource-${idx + 1}`}`;
+      item.identifier = `urn:air:${cleanDomain}:${slug || `resource-${idx + 1}`}`;
       changes.push(`Entry[${idx}]: normalized identifier to ${item.identifier}`);
     }
+    // Disambiguate colliding identifiers so migrated output validates cleanly
+    if (usedIds.has(item.identifier)) {
+      let suffix = 2;
+      let candidate = `${item.identifier}-${suffix}`;
+      while (usedIds.has(candidate)) {
+        suffix += 1;
+        candidate = `${item.identifier}-${suffix}`;
+      }
+      changes.push(`Entry[${idx}]: disambiguated duplicate identifier -> ${candidate}`);
+      item.identifier = candidate;
+    }
+    usedIds.add(item.identifier);
+
     if (!item.displayName && item.name) {
       item.displayName = item.name;
       delete item.name;
@@ -339,10 +406,20 @@ export function migrateAiCatalogToArd(rawText, fallbackDomain = "example.com") {
         item.tags = [...existingTags, inheritedTag];
       }
     }
-    if (!Array.isArray(item.representativeQueries) || item.representativeQueries.length < 2) {
+    // Preserve existing valid string queries instead of overwriting them!
+    const existingQueries = Array.isArray(item.representativeQueries)
+      ? item.representativeQueries.filter((q) => typeof q === "string" && q.trim())
+      : [];
+    if (existingQueries.length < 2) {
       const label = item.displayName || "this resource";
-      item.representativeQueries = [`What does ${label} provide?`, `How can an AI agent call ${label}?`];
-      changes.push(`Entry[${idx}]: added 2 starter representativeQueries`);
+      const fallbacks = [`What does ${label} provide?`, `How can an AI agent call ${label}?`];
+      const nextQueries = [...existingQueries];
+      for (const fb of fallbacks) {
+        if (nextQueries.length >= 2) break;
+        if (!nextQueries.includes(fb)) nextQueries.push(fb);
+      }
+      item.representativeQueries = nextQueries;
+      changes.push(`Entry[${idx}]: padded representativeQueries to ${nextQueries.length} (preserved ${existingQueries.length} existing)`);
     }
     return item;
   });
@@ -353,6 +430,7 @@ export function migrateAiCatalogToArd(rawText, fallbackDomain = "example.com") {
     ok: true,
     migratedJson,
     changes,
+    warnings,
     validation: recheck,
   };
 }

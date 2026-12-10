@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { safeJsonParse, scanHostileText } from "../src/engine/security.js";
+import { estimateTokens, safeJsonParse, scanHostileText } from "../src/engine/security.js";
 import { analyzeLighthouseReport, SAMPLE_BROKEN_LIGHTHOUSE, SOFT_404_RECIPES } from "../src/engine/lighthouse.js";
 import { generateRobotsTxt, matchRobotsPattern, SAMPLE_BROKEN_ROBOTS, simulateRobots } from "../src/engine/robots.js";
 import { generateRfc9728Template, SAMPLE_BROKEN_MCP_OAUTH, SAMPLE_CLEAN_MCP_OAUTH, validateMcpOAuth } from "../src/engine/mcp-oauth.js";
@@ -175,4 +175,89 @@ test("bundle: emits SEP-2127 Final MCP Server Card, Lighthouse-1.0 ARD manifest,
   const zip = createZipBytes(stack.files);
   assert.equal(zip[0], 0x50);
   assert.equal(zip[1], 0x4b);
+});
+
+test("Task 1 RED->GREEN: BOM detection, constructor key, CJK tokens, ARD Lighthouse parity, and migrator edge cases", () => {
+  // #29 BOM rejected with clear UTF8_BOM_DETECTED code
+  const bom = safeJsonParse('\uFEFF{"entries":[]}');
+  assert.equal(bom.ok, false);
+  assert.equal(bom.code, "UTF8_BOM_DETECTED");
+
+  // #15 constructor key allowed in valid JSON (still blocks __proto__)
+  assert.equal(safeJsonParse('{"constructor": "custom"}').ok, true);
+  assert.equal(safeJsonParse('{"__proto__": {"a": 1}}').code, "PROTOTYPE_POLLUTION_KEY");
+
+  // #30 CJK token estimate (~1.2 chars/token instead of ~3.8)
+  const cjk = "エージェントのディスカバリ仕様とテスト手順を詳しく説明します。".repeat(3); // 90 chars
+  assert.ok(estimateTokens(cjk) >= 60, `Expected >= 60 tokens for 90 CJK chars, got ${estimateTokens(cjk)}`);
+
+  // #15 ARD validator parity with Chrome Lighthouse ard-entry.schema.json:
+  // (a) string capabilities -> ERROR (score 0)
+  const badCap = validateArdManifest(JSON.stringify({
+    entries: [{
+      identifier: "urn:air:example.com:svc",
+      displayName: "Svc",
+      type: "application/mcp-server-card+json",
+      url: "https://example.com/card.json",
+      capabilities: "WeatherTool",
+      representativeQueries: ["q1", "q2"],
+    }],
+  }));
+  assert.equal(badCap.ok, false);
+  assert.equal(badCap.lighthouseScore, 0);
+
+  // (b) http:// url + host.name -> NOT an error or 0.9 warning in Lighthouse (score 1.0 + info)
+  const httpAndHost = validateArdManifest(JSON.stringify({
+    host: { name: "Legacy Host Name" },
+    entries: [{
+      identifier: "urn:air:example.com:svc",
+      displayName: "Svc",
+      type: "application/mcp-server-card+json",
+      url: "http://example.com/card.json",
+      representativeQueries: ["q1", "q2"],
+    }],
+  }));
+  assert.equal(httpAndHost.ok, true);
+  assert.equal(httpAndHost.lighthouseScore, 1);
+
+  // #1-#4 ARD migrator edge cases:
+  const messy = '\uFEFF' + JSON.stringify({
+    entries: [
+      {
+        id: "urn:ai:example.com:old",
+        identifier: "urn:air:example.com:svc",
+        displayName: "Real Svc",
+        type: "application/mcp-server-card+json",
+        url: "https://example.com/1",
+        representativeQueries: ["Keep my real query"],
+      },
+      {
+        identifier: "urn:air:example.com:svc",
+        displayName: "Dup Svc",
+        type: "application/mcp-server-card+json",
+        url: "https://example.com/2",
+        representativeQueries: ["Dup q1", "Dup q2"],
+      },
+      "raw-string-entry",
+      null,
+    ],
+  });
+  const mig = migrateAiCatalogToArd(messy, "https://api.acme.dev/path");
+  assert.equal(mig.ok, true);
+  assert.equal(mig.validation.ok, true);
+  const out = JSON.parse(mig.migratedJson);
+  // #2: string and null entries skipped (not mangled/invented), recorded in warnings
+  assert.equal(out.entries.length, 2);
+  assert.ok(mig.warnings.length >= 2);
+  // #1: single real query preserved + 1 complement added
+  assert.equal(out.entries[0].representativeQueries[0], "Keep my real query");
+  assert.equal(out.entries[0].representativeQueries.length, 2);
+  // #4: old `id` removed alongside `identifier`, duplicate identifiers disambiguated
+  assert.equal("id" in out.entries[0], false);
+  assert.notEqual(out.entries[0].identifier, out.entries[1].identifier);
+  // #3: fallbackDomain with https:// normalized cleanly (no https:// in URN)
+  const migUrlDom = migrateAiCatalogToArd(JSON.stringify({
+    entries: [{ displayName: "No ID", type: "application/mcp-server-card+json", url: "https://api.acme.dev/c" }],
+  }), "https://api.acme.dev/foo");
+  assert.equal(JSON.parse(migUrlDom.migratedJson).entries[0].identifier, "urn:air:api.acme.dev:no-id");
 });
