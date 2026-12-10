@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agenticresources-dev",
+  "account_id": "92f33856cf7d03aa5cfb1ae047c69748",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true, "head_sampling_rate": 0.05 },
+  "limits": { "cpu_ms": 50 },
+  "routes": [
+    { "pattern": "agenticresources.dev", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/*"],
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "analytics_engine_datasets": [
+    { "binding": "TELEMETRY", "dataset": "agenticweb_telemetry" }
+  ]
+}
