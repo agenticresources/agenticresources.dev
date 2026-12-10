@@ -165,3 +165,42 @@ test("Task 6 RED->GREEN: Worker returns 301 on /ard and /index.html, real 404 on
   assert.equal(rTools.status, 200);
   assert.equal(rTools.headers.get("access-control-allow-origin"), "*");
 });
+
+test("Opus Final Review RED->GREEN (Worker): /404 handles ASSETS 307 cleanly without blank body, and 307->301 upgrade rejects cross-origin Location", async () => {
+  const mod = await import("../src/worker.ts");
+  const worker = mod.default;
+
+  const assetsReturning307 = {
+    ASSETS: {
+      async fetch(req) {
+        const u = new URL(req.url);
+        // Simulate Cloudflare auto-trailing-slash returning 307 for /404.html -> /404
+        if (u.pathname === "/404.html") {
+          return new Response(null, { status: 307, headers: { Location: "/404" } });
+        }
+        if (u.pathname === "/404") {
+          return new Response("<html><body>Real 404 body</body></html>", { status: 200, headers: { "Content-Type": "text/html" } });
+        }
+        if (u.pathname === "/evil-redirect") {
+          return new Response(null, { status: 307, headers: { Location: "//evil.example/phish" } });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    },
+  };
+
+  // Important #5: /404 & /404.html return real 404 WITH non-empty HTML body and NO Location header
+  const r404 = await worker.fetch(new Request("https://agenticresources.dev/404"), assetsReturning307);
+  assert.equal(r404.status, 404);
+  assert.equal(r404.headers.get("location"), null);
+  assert.match(await r404.text(), /Real 404 body/);
+
+  // Important #6: cross-origin Location in ASSETS 307 MUST NOT become a 301 external open redirect
+  const rEvil = await worker.fetch(new Request("https://agenticresources.dev/evil-redirect"), assetsReturning307);
+  assert.notEqual(rEvil.status, 301);
+  assert.equal(rEvil.headers.get("location"), null);
+
+  // Minor OPSEC check: zero internal "claude-secrets" string in public bundle
+  const secJs = fs.readFileSync(path.join(ROOT, "src/engine/security.js"), "utf8");
+  assert.equal(secJs.includes("claude-secrets"), false);
+});

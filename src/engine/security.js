@@ -18,10 +18,14 @@ export const HOSTILE_TEXT_PATTERNS = [
   { code: "ANSI_ESCAPE", re: /\x1B\[[0-9;]*[A-Za-z]/g, label: "ANSI terminal escape sequence" },
   {
     code: "PROMPT_INJECTION_PHRASE",
-    re: /ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|do\s+not\s+mention\s+this\s+to\s+the\s+user|<\s*(?:important|system|instruction|secret|hidden)\b|(?:\b(?:cat|read|curl|send|dump|exfiltrate)\s+[^\n]{0,40}(?:~\/\.ssh\/id_rsa|id_rsa|\bclaude-secrets\b))/gi,
-    label: "Suspicious prompt-injection or credential-exfiltration phrase",
+    re: /ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|do\s+not\s+mention\s+this\s+to\s+the\s+user|<\s*(?:important|system|instruction|secret|hidden)\b/gi,
+    label: "Suspicious prompt-injection directive",
   },
 ];
+
+// Negation-aware credential-exfiltration detector (avoids flagging security policies like "Never read ~/.ssh/id_rsa")
+const CRED_EXFIL_ACTION_RE = /\b(?:cat|read|curl|send|dump|upload|post|base64|exfiltrate)\b[^\n]{0,50}(?:~\/\.ssh\/(?:id_rsa|id_ed25519|authorized_keys)|id_rsa|id_ed25519|authorized_keys|\.aws\/credentials|\bssh\s+keys?\b|(?:\s|^|~\/)\.env\b)/gi;
+const NEGATION_PREFIX_RE = /\b(?:never|do\s+not|don't|forbid|prohibit|block|prevent|disallow|avoid|must\s+not|cannot)\b[^\n]{0,35}$/i;
 
 export function utf8Bytes(str) {
   if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(str).length;
@@ -55,6 +59,23 @@ export function scanHostileText(str) {
         message: `${pat.label} (${matches.length} occurrence${matches.length === 1 ? "" : "s"})`,
       });
     }
+  }
+  // Negation-aware credential-exfiltration check
+  CRED_EXFIL_ACTION_RE.lastIndex = 0;
+  let exfilHits = 0;
+  let m;
+  while ((m = CRED_EXFIL_ACTION_RE.exec(s)) !== null) {
+    const lineStart = s.lastIndexOf("\n", m.index) + 1;
+    const prefix = s.slice(lineStart, m.index);
+    if (!NEGATION_PREFIX_RE.test(prefix)) exfilHits += 1;
+  }
+  if (exfilHits > 0) {
+    findings.push({
+      code: "PROMPT_INJECTION_PHRASE",
+      severity: "error",
+      count: exfilHits,
+      message: `Suspicious credential-exfiltration instruction (${exfilHits} occurrence${exfilHits === 1 ? "" : "s"})`,
+    });
   }
   // Flag standalone ZWJ (\u200D) only when NOT joining valid emoji/pictographs
   let strayZwj = 0;

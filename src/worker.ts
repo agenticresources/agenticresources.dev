@@ -150,19 +150,27 @@ export default {
       return Response.redirect(`${url.origin}${pathname}/${url.search}`, 301);
     }
 
-    // Never return HTTP 200 when /404 or /404.html is requested directly
+    // Never return HTTP 200 or blank 307 when /404 or /404.html is requested directly
     if (pathname === "/404" || pathname === "/404.html") {
-      const page404 = await env.ASSETS.fetch(new Request(`${url.origin}/404.html`, { method: request.method }));
-      const forced404 = new Response(page404.body, { status: 404, headers: page404.headers });
+      let page404 = await env.ASSETS.fetch(new Request(`${url.origin}/404`, { method: request.method }));
+      if (page404.status >= 300 && page404.status < 400) {
+        page404 = await env.ASSETS.fetch(new Request(`${url.origin}/404.html`, { method: request.method }));
+      }
+      const cleanHeaders = new Headers(page404.headers);
+      cleanHeaders.delete("Location");
+      const forced404 = new Response(page404.body, { status: 404, headers: cleanHeaders });
       return applyHeaders(forced404, pathname);
     }
 
     let res = await env.ASSETS.fetch(request);
 
-    // Upgrade any residual Assets 307/308 redirect to permanent 301
+    // Upgrade ONLY same-origin ASSETS 307/308 redirects to permanent 301 (blocks protocol-relative open redirects)
     if ((res.status === 307 || res.status === 308) && res.headers.get("Location")) {
-      const loc = new URL(res.headers.get("Location")!, url.origin).toString();
-      return Response.redirect(loc, 301);
+      const target = new URL(res.headers.get("Location")!, url.origin);
+      if (target.origin === url.origin) {
+        return Response.redirect(target.toString(), 301);
+      }
+      return applyHeaders(new Response("Bad Request", { status: 400 }), pathname);
     }
 
     // Never return HTML soft-404 for unknown /.well-known/* paths

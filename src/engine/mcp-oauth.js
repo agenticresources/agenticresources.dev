@@ -14,10 +14,14 @@ function checkUrlHygiene(rawUrl, fieldPath, errors) {
     if (u.username || u.password) {
       errors.push({ code: "URL_USERINFO_FORBIDDEN", path: fieldPath, message: `URL in \`${fieldPath}\` must not contain embedded userinfo (\`user:pass@\`).` });
     }
-    // Check raw string BEFORE URL normalization removes dot-segments
-    const pathPart = rawUrl.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, "").split(/[?#]/)[0];
+    // Check raw string BEFORE URL normalization removes dot-segments, including %2e/%2E and backslash forms
+    const pathPart = rawUrl
+      .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, "")
+      .split(/[?#]/)[0]
+      .replace(/\\/g, "/")
+      .replace(/%2e/gi, ".");
     if (/(?:^|\/)\.\.?(?:\/|$)/.test(pathPart)) {
-      errors.push({ code: "URL_DOT_SEGMENT_FORBIDDEN", path: fieldPath, message: `URL in \`${fieldPath}\` must not contain dot-segments (\`/./\` or \`/../\`).` });
+      errors.push({ code: "URL_DOT_SEGMENT_FORBIDDEN", path: fieldPath, message: `URL in \`${fieldPath}\` must not contain dot-segments (\`/./\`, \`/../\`, or \`%2e%2e\`).` });
     }
   } catch {
     // caller handles invalid URL
@@ -77,6 +81,10 @@ export function expectedRfc9728Path(resourceUrl) {
   }
 }
 
+const ALLOWED_NATIVE_SCHEMES = new Set([
+  "claude:", "cursor:", "vscode:", "vscode-insiders:", "windsurf:", "zed:", "raycast:", "mcp:", "chatgpt:", "goose:",
+]);
+
 function isValidRedirectUri(uri) {
   if (typeof uri !== "string" || uri.includes("*") || /[\r\n\s]/.test(uri)) return { ok: false, reason: "wildcard" };
   let u;
@@ -91,8 +99,9 @@ function isValidRedirectUri(uri) {
   if (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "[::1]")) {
     return { ok: true };
   }
-  // RFC 8252 §7.1 private-use custom URI schemes for native apps (e.g. claude://, cursor://, com.example.app://)
-  if (/^[a-z][a-z0-9+.-]+:$/.test(u.protocol) && !["http:", "javascript:", "data:", "vbscript:", "file:"].includes(u.protocol)) {
+  // RFC 8252 §7.1 allowlist: reverse-DNS private schemes (contain a dot, e.g. com.example.app:) or known desktop AI/editor schemes
+  const isReverseDnsScheme = /^[a-z][a-z0-9-]*\.[a-z0-9.-]+:$/.test(u.protocol);
+  if (isReverseDnsScheme || ALLOWED_NATIVE_SCHEMES.has(u.protocol)) {
     return { ok: true };
   }
   return { ok: false, reason: "insecure" };
@@ -325,16 +334,18 @@ export function validateMcpOAuth(rawText, mode = "auto") {
         const chk = isValidRedirectUri(uri);
         if (!chk.ok) {
           if (chk.reason === "wildcard") {
-            errors.push({ code: "CIMD_WILDCARD_REDIRECT", path: `/redirect_uris/${idx}`, message: "Wildcard redirect URIs are forbidden (open-redirect risk)." });
+            errors.push({ code: "CIMD_WILDCARD_REDIRECT", path: `/redirect_uris/${idx}`, message: "Wildcard or whitespace redirect URIs are forbidden (open-redirect risk)." });
           } else if (chk.reason === "userinfo") {
             errors.push({ code: "URL_USERINFO_FORBIDDEN", path: `/redirect_uris/${idx}`, message: "Redirect URI must not contain userinfo (`user:pass@`)." });
           } else {
             errors.push({
               code: "CIMD_INSECURE_REDIRECT",
               path: `/redirect_uris/${idx}`,
-              message: "Redirect URI must use https://, RFC 8252 loopback http://127.0.0.1|localhost, or a private-use native scheme (e.g. claude://, cursor://).",
+              message: "Redirect URI must use https://, RFC 8252 loopback http://127.0.0.1|localhost, reverse-DNS custom scheme, or allowlisted native scheme (claude://, cursor://, vscode://).",
             });
           }
+        } else {
+          checkUrlHygiene(uri, `/redirect_uris/${idx}`, errors);
         }
       });
     }
@@ -356,8 +367,14 @@ export function validateMcpOAuth(rawText, mode = "auto") {
 
 export function generateRfc9728Template({ domain = "mcp.example.com", mcpPath = "/mcp", issuer = "https://auth.example.com" } = {}) {
   const cleanDom = normalizeDomain(String(domain || "").split(/[\r\n]/)[0]) || "mcp.example.com";
-  const rawPath = String(mcpPath || "/mcp").split(/[\r\n]/)[0].trim().replace(/["\s]/g, "");
-  const cleanPath = rawPath.startsWith("/") ? (rawPath.replace(/\/+$/, "") || "/") : ("/" + rawPath.replace(/\/+$/, ""));
+  // Strip query, fragment, whitespace, quotes, and dot-segments so output always passes RFC 9728 validation
+  const rawPath = String(mcpPath || "/mcp")
+    .split(/[\r\n?#]/)[0]
+    .trim()
+    .replace(/["\s\\]/g, "")
+    .replace(/%2e/gi, ".");
+  const safeSegments = rawPath.split("/").filter((seg) => seg && seg !== "." && seg !== "..");
+  const cleanPath = safeSegments.length > 0 ? "/" + safeSegments.join("/") : "/";
   const rawIssuer = String(issuer || "").split(/[\r\n]/)[0].trim();
   const cleanIssuer = isValidHttpsUrl(rawIssuer) ? rawIssuer : "https://auth.example.com";
 

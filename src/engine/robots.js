@@ -38,7 +38,24 @@ export const AI_BOTS = [
 ];
 
 /**
- * Normalize a pasted path OR full URL and decode unreserved/UTF-8 percent-encodings per RFC 9309 §2.2.2.
+ * Decode ONLY RFC 9309 safe unreserved/UTF-8 percent-encodings once.
+ * Never decodes reserved delimiters (/, ?, #, %, *, $ — i.e., %2A stays literal '*' and %24 stays literal '$'!).
+ */
+function decodeSafeUnreserved(str) {
+  return String(str || "").replace(/%([0-9a-fA-F]{2})/g, (m, hex) => {
+    const code = parseInt(hex, 16);
+    // Unreserved RFC 3986 (A-Z, a-z, 0-9, -, ., _, ~) + space (%20) — never %, *, $, /, ?, #
+    const isUnreserved =
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      (code >= 0x30 && code <= 0x39) ||
+      code === 0x2d || code === 0x2e || code === 0x5f || code === 0x7e || code === 0x20;
+    return isUnreserved ? String.fromCharCode(code) : m.toUpperCase();
+  });
+}
+
+/**
+ * Normalize a pasted path OR full URL once (no double decoding).
  */
 function normalizeTargetPath(rawPath) {
   let s = String(rawPath || "/").trim();
@@ -51,31 +68,48 @@ function normalizeTargetPath(rawPath) {
     }
   }
   if (!s.startsWith("/")) s = "/" + s;
-  return safePercentDecode(s);
-}
-
-function safePercentDecode(str) {
-  try {
-    return decodeURI(str).replace(/%20/gi, " ");
-  } catch {
-    return str.replace(/%([0-9a-fA-F]{2})/g, (m, hex) => {
-      const code = parseInt(hex, 16);
-      // Decode unreserved & printable non-delim ASCII safely
-      return code >= 0x20 && code <= 0x7e && code !== 0x2f && code !== 0x3f && code !== 0x23 ? String.fromCharCode(code) : m;
-    });
-  }
+  return decodeSafeUnreserved(s);
 }
 
 /**
- * ReDoS-proof O(n*m) RFC 9309 wildcard matcher (* matches 0+ chars, trailing $ anchors end).
+ * Tokenize a robots.txt pattern into literal characters and wildcard tokens so
+ * `%2A` matches a literal `*` (never wildcard) and `%24` matches a literal `$` (never end anchor).
  */
-export function matchRobotsPattern(pattern, targetPath) {
+function tokenizeRobotsPattern(pattern) {
+  const anchoredEnd = pattern.endsWith("$") && !pattern.toUpperCase().endsWith("%24");
+  const body = anchoredEnd ? pattern.slice(0, -1) : pattern;
+  const tokens = [];
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "*") {
+      if (tokens.length === 0 || tokens[tokens.length - 1] !== null) tokens.push(null); // null = wildcard *
+    } else if (body[i] === "%" && /^[0-9a-fA-F]{2}/.test(body.slice(i + 1, i + 3))) {
+      const hex = body.slice(i + 1, i + 3).toUpperCase();
+      const code = parseInt(hex, 16);
+      if (code === 0x2a) tokens.push("*");       // %2A -> literal '*'
+      else if (code === 0x24) tokens.push("$");  // %24 -> literal '$'
+      else {
+        const decoded = decodeSafeUnreserved(`%${hex}`);
+        for (const ch of decoded) tokens.push(ch);
+      }
+      i += 2;
+    } else {
+      tokens.push(body[i]);
+    }
+  }
+  if (!anchoredEnd && (tokens.length === 0 || tokens[tokens.length - 1] !== null)) {
+    tokens.push(null);
+  }
+  return tokens;
+}
+
+/**
+ * ReDoS-proof O(n*m) RFC 9309 wildcard matcher.
+ * Target path is decoded ONCE (caller may pass pre-normalized path via alreadyNormalized=true).
+ */
+export function matchRobotsPattern(pattern, targetPath, alreadyNormalized = false) {
   if (!pattern) return false;
-  const normPat = safePercentDecode(pattern);
-  const anchoredEnd = normPat.endsWith("$");
-  const rawPat = anchoredEnd ? normPat.slice(0, -1) : normPat;
-  const pat = rawPat.replace(/\*+/g, "*") + (anchoredEnd ? "" : "*");
-  const text = safePercentDecode(String(targetPath || ""));
+  const tokens = tokenizeRobotsPattern(pattern);
+  const text = alreadyNormalized ? String(targetPath || "") : decodeSafeUnreserved(String(targetPath || ""));
 
   let pi = 0;
   let ti = 0;
@@ -83,10 +117,10 @@ export function matchRobotsPattern(pattern, targetPath) {
   let matchIdx = 0;
 
   while (ti < text.length) {
-    if (pi < pat.length && pat[pi] === text[ti]) {
+    if (pi < tokens.length && tokens[pi] !== null && tokens[pi] === text[ti]) {
       pi += 1;
       ti += 1;
-    } else if (pi < pat.length && pat[pi] === "*") {
+    } else if (pi < tokens.length && tokens[pi] === null) {
       starIdx = pi;
       matchIdx = ti;
       pi += 1;
@@ -98,8 +132,8 @@ export function matchRobotsPattern(pattern, targetPath) {
       return false;
     }
   }
-  while (pi < pat.length && pat[pi] === "*") pi += 1;
-  return pi === pat.length;
+  while (pi < tokens.length && tokens[pi] === null) pi += 1;
+  return pi === tokens.length;
 }
 
 function parseRobotsGroups(raw) {
@@ -189,8 +223,8 @@ function evaluateBotOnPath(groups, botToken, targetPath) {
       }
       continue;
     }
-    if (matchRobotsPattern(r.pattern, targetPath)) {
-      const len = safePercentDecode(r.pattern).length;
+    if (matchRobotsPattern(r.pattern, targetPath, true)) {
+      const len = decodeSafeUnreserved(r.pattern).length;
       if (len > winningLen || (len === winningLen && r.type === "allow")) {
         winningLen = len;
         winningRule = { ...r, effective: r.type };

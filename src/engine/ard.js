@@ -142,11 +142,19 @@ export function validateArdManifest(rawText) {
   }
 
   if (Object.hasOwn(doc, "specVersion") && doc.specVersion !== undefined) {
-    infos.push({
-      code: "SPEC_VERSION_NOTE",
-      path: "/specVersion",
-      message: `ARD v0.91 ignores top-level specVersion (transport-defined); "1.0" maintains dual compatibility with AI Catalog 1.0.`,
-    });
+    if (doc.specVersion === "1.0") {
+      infos.push({
+        code: "SPEC_VERSION_NOTE",
+        path: "/specVersion",
+        message: 'ARD v0.91 ignores top-level specVersion (transport-defined); "1.0" maintains dual compatibility with AI Catalog 1.0.',
+      });
+    } else {
+      infos.push({
+        code: "SPEC_VERSION_NON_1_0",
+        path: "/specVersion",
+        message: `specVersion is ${JSON.stringify(doc.specVersion)}; ARD v0.91 ignores it (no Lighthouse penalty), but AI Catalog 1.0 expects "1.0".`,
+      });
+    }
   }
 
   // Lighthouse ignores top-level transport-defined members like `host` -> info only, not a 0.9 warning
@@ -326,7 +334,9 @@ export function migrateAiCatalogToArd(rawText, fallbackDomain = "example.com") {
     changes.push("Wrapped bare entry array into ARD root object with entries[]");
   } else {
     out = { ...src, specVersion: "1.0" };
-    if (src.specVersion !== "1.0") changes.push('Normalized specVersion -> "1.0"');
+    if (src.specVersion !== "1.0") {
+      changes.push(`Normalized specVersion ${src.specVersion !== undefined ? JSON.stringify(src.specVersion) + " " : ""}-> "1.0"`);
+    }
     if (src.host && typeof src.host === "object" && !Array.isArray(src.host)) {
       const nextHost = { ...src.host };
       if (Object.hasOwn(nextHost, "name") && !Object.hasOwn(nextHost, "displayName")) {
@@ -336,8 +346,15 @@ export function migrateAiCatalogToArd(rawText, fallbackDomain = "example.com") {
       }
       out.host = nextHost;
     }
+    // Keep top-level entries intact (never flatten custom `items`/`entries` fields on real entries!)
     if (Array.isArray(src.entries)) {
-      flattenNodes(src.entries, null, "entries");
+      src.entries.forEach((e, idx) => {
+        if (!e || typeof e !== "object" || Array.isArray(e)) {
+          warnings.push(`Skipped non-object item at entries[${idx}] (${e === null ? "null" : typeof e})`);
+          return;
+        }
+        collected.push({ entry: e, inheritedTag: null });
+      });
     }
     if (Array.isArray(src.collections)) {
       const before = collected.length;

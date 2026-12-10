@@ -180,18 +180,18 @@ export default {
   nginx: {
     label: "Nginx",
     filename: "nginx.conf",
-    summary: "Clear mime.types with `types {};` before `default_type` inside top-level exact locations so .json/.txt serve exact ARD/Markdown MIME types and missing files return 404.",
+    summary: "Clear mime.types with `types { }` (no semicolon) before `default_type` inside top-level exact locations so .json/.txt serve exact ARD/Markdown MIME types and missing files return 404.",
     snippet: `# Top-level exact locations inside server { ... } (passes nginx -t):
-# NOTE: \`types {};\` clears Nginx's default .json/.txt mime.types so \`default_type\` actually takes effect!
+# NOTE: \`types { }\` (no semicolon after '}') clears default .json/.txt mime.types so \`default_type\` applies!
 location = /.well-known/ard.json {
-    types {};
+    types { }
     default_type application/ard+json;
     add_header Access-Control-Allow-Origin "*" always;
     try_files $uri =404;
 }
 
 location = /.well-known/ai-catalog.json {
-    types {};
+    types { }
     default_type application/ai-catalog+json;
     add_header Access-Control-Allow-Origin "*" always;
     try_files $uri =404;
@@ -202,7 +202,7 @@ location ^~ /.well-known/ {
 }
 
 location = /llms.txt {
-    types {};
+    types { }
     default_type text/markdown;
     try_files $uri =404;
 }
