@@ -372,3 +372,40 @@ test("Task 3 RED->GREEN: CRLF/folded SKILL.md YAML, bullet-safe converter, preci
   // #20 Sample Lighthouse report version is 13.7.0
   assert.equal(JSON.parse(SAMPLE_BROKEN_LIGHTHOUSE).lighthouseVersion, "13.7.0");
 });
+
+test("Task 4 RED->GREEN: Stack builder rejects bad domain, opt-in MCP/A2A/llms ARD entries, and real DOS ZIP timestamps", () => {
+  // #6 Bad domain must return ok:false instead of silently substituting example.com
+  const badDom = buildAgentStackFiles({ domain: "not a domain!!" });
+  assert.equal(badDom.ok, false);
+  assert.equal(badDom.code, "INVALID_DOMAIN");
+
+  // #6 Docs site with includeMcp:false & includeA2a:false MUST NOT invent MCP or A2A cards
+  const docsOnly = buildAgentStackFiles({ domain: "docs.acme.dev", siteName: "Acme Docs", siteType: "docs", includeMcp: false, includeA2a: false, includeLlmsInArd: true });
+  assert.equal(docsOnly.ok, true);
+  const docsPaths = docsOnly.files.map((f) => f.path);
+  assert.equal(docsPaths.includes(".well-known/mcp/server-card.json"), false);
+  assert.equal(docsPaths.includes(".well-known/agent-card.json"), false);
+  // #19 When includeLlmsInArd is true, ard.json includes llms.txt entry
+  const docsArd = JSON.parse(docsOnly.files.find((f) => f.path === ".well-known/ard.json").content);
+  assert.ok(docsArd.entries.some((e) => e.url === "https://docs.acme.dev/llms.txt"));
+
+  // #5 When mcpUrl is empty and includeMcp is true, MCP endpoint tracks the typed domain (not example.com)
+  const saas = buildAgentStackFiles({ domain: "api.acme.dev", siteName: "Acme", includeMcp: true, includeA2a: true, mcpUrl: "" });
+  const mcpCard = JSON.parse(saas.files.find((f) => f.path === ".well-known/mcp/server-card.json").content);
+  assert.equal(mcpCard.remotes[0].url, "https://api.acme.dev/mcp");
+
+  // #27 ZIP DOS timestamp bytes (local header offset 10..13) must be non-zero valid DOS date (year >= 2026)
+  const fixedDate = new Date("2026-12-10T10:30:00Z");
+  const zip = createZipBytes(saas.files, fixedDate);
+  const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  const dosTime = dv.getUint16(10, true);
+  const dosDate = dv.getUint16(12, true);
+  assert.notEqual(dosDate, 0);
+  const year = ((dosDate >> 9) & 0x7f) + 1980;
+  const month = (dosDate >> 5) & 0x0f;
+  const day = dosDate & 0x1f;
+  assert.equal(year, 2026);
+  assert.equal(month, 12);
+  assert.equal(day, 10);
+  assert.notEqual(dosTime, 0);
+});

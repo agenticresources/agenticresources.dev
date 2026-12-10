@@ -1,7 +1,9 @@
 /**
  * All-in-One Agent-Ready Stack Bundle Builder + Zero-Dependency Pure-JS ZIP Writer (Store mode).
- * Generates SEP-2127 Final (2026-10-06) MCP Server Cards, Lighthouse-1.0 ARD v0.91 manifests,
- * A2A v1.0 Agent Cards, llms.txt, robots.txt, and valid host header configs.
+ * - Validates domain explicitly (never silently substitutes example.com)
+ * - Opt-in MCP Server Card (SEP-2127 Final) & A2A Agent Card (never invents unrequested endpoints)
+ * - Optional llms.txt ARD entry (with clear Lighthouse 0.9 text/markdown note)
+ * - Writes real UTC DOS timestamps into ZIP local & central headers
  */
 
 import { generateRobotsTxt } from "./robots.js";
@@ -18,39 +20,37 @@ function slugify(str) {
 }
 
 export function buildAgentStackFiles({
-  domain = "example.com",
+  domain = "",
   siteName = "Example",
   description = "API and documentation surface for AI agents.",
   siteType = "saas",
   mcpUrl = "",
+  includeMcp,
+  includeA2a = false,
+  includeLlmsInArd = false,
   allowTraining = false,
   hostPlatform = "cloudflare",
 } = {}) {
-  const dom = normalizeDomain(domain) || "example.com";
+  const dom = normalizeDomain(domain);
+  if (!dom) {
+    return {
+      ok: false,
+      code: "INVALID_DOMAIN",
+      message: "Enter a valid domain name (e.g. acme.dev) — refusing to silently fall back to example.com.",
+      files: [],
+    };
+  }
+
   const name = String(siteName || dom).trim().slice(0, 100);
   const desc = String(description || "Agent-ready site.").trim().slice(0, 300);
   const desc100 = desc.length > 100 ? desc.slice(0, 97).trimEnd() + "..." : desc;
+  const hasMcp = includeMcp !== undefined ? Boolean(includeMcp) : (siteType === "saas" || Boolean(mcpUrl && isValidHttpsUrl(mcpUrl)));
+  const hasA2a = Boolean(includeA2a);
   const validMcp = mcpUrl && isValidHttpsUrl(mcpUrl) ? mcpUrl : `https://${dom}/mcp`;
-  const hasMcp = Boolean(mcpUrl && isValidHttpsUrl(mcpUrl)) || siteType === "saas";
   const today = new Date().toISOString().slice(0, 10);
   const cardName = `${reverseDns(dom)}/${slugify(name)}`.slice(0, 200);
 
-  // Every entry uses Lighthouse-1.0 standard or application/* media types (zero 0.9 warnings)
-  const ardEntries = [
-    {
-      "@context": "https://agenticresourcediscovery.org/context/v1",
-      identifier: `urn:air:${dom}:agent-card`,
-      displayName: `${name} A2A Agent Card`,
-      type: "application/a2a-agent-card+json",
-      url: `https://${dom}/.well-known/agent-card.json`,
-      description: desc,
-      representativeQueries: [
-        `What capabilities does ${name} expose to AI agents?`,
-        `Connect to the ${name} agent endpoint`,
-      ],
-      updatedAt: `${today}T00:00:00Z`,
-    },
-  ];
+  const ardEntries = [];
 
   if (hasMcp) {
     ardEntries.push({
@@ -63,6 +63,38 @@ export function buildAgentStackFiles({
       representativeQueries: [
         `Connect to ${name} over MCP`,
         `What MCP tools does ${name} expose?`,
+      ],
+      updatedAt: `${today}T00:00:00Z`,
+    });
+  }
+
+  if (hasA2a) {
+    ardEntries.push({
+      "@context": "https://agenticresourcediscovery.org/context/v1",
+      identifier: `urn:air:${dom}:agent-card`,
+      displayName: `${name} A2A Agent Card`,
+      type: "application/a2a-agent-card+json",
+      url: `https://${dom}/.well-known/agent-card.json`,
+      description: desc,
+      representativeQueries: [
+        `What capabilities does ${name} expose to AI agents?`,
+        `Connect to the ${name} agent endpoint`,
+      ],
+      updatedAt: `${today}T00:00:00Z`,
+    });
+  }
+
+  if (includeLlmsInArd) {
+    ardEntries.push({
+      "@context": "https://agenticresourcediscovery.org/context/v1",
+      identifier: `urn:air:${dom}:llms-txt`,
+      displayName: `${name} LLM Documentation Index`,
+      type: "text/markdown",
+      url: `https://${dom}/llms.txt`,
+      description: desc,
+      representativeQueries: [
+        `Where is the ${name} documentation for AI agents?`,
+        `What does ${name} offer?`,
       ],
       updatedAt: `${today}T00:00:00Z`,
     });
@@ -121,9 +153,9 @@ export function buildAgentStackFiles({
     `> ${desc}`,
     "",
     "## Agent Discovery & Endpoints",
-    `- [ARD Manifest](https://${dom}/.well-known/ard.json): Machine-readable Agentic Resource Discovery v0.91 catalog`,
+    ...(ardEntries.length > 0 ? [`- [ARD Manifest](https://${dom}/.well-known/ard.json): Machine-readable Agentic Resource Discovery catalog`] : []),
     ...(hasMcp ? [`- [MCP Server Card](https://${dom}/.well-known/mcp/server-card.json): SEP-2127 Model Context Protocol card (${validMcp})`] : []),
-    `- [A2A Agent Card](https://${dom}/.well-known/agent-card.json): Agent2Agent v1.0 descriptor`,
+    ...(hasA2a ? [`- [A2A Agent Card](https://${dom}/.well-known/agent-card.json): Agent2Agent v1.0 descriptor`] : []),
     `- [Robots & AI Crawler Policy](https://${dom}/robots.txt): Crawler permissions and Content-Signal`,
     "",
   ].join("\n");
@@ -134,7 +166,7 @@ export function buildAgentStackFiles({
     allowLiveFetch: true,
     allowTraining,
     includeContentSignal: true,
-    includeAgentmap: true,
+    includeAgentmap: ardEntries.length > 0,
     includeSitemap: true,
   });
 
@@ -143,16 +175,20 @@ export function buildAgentStackFiles({
         path: "vercel.json",
         content: JSON.stringify({
           routes: [
-            {
-              src: "^/\\.well-known/ard\\.json$",
-              headers: { "Content-Type": "application/ard+json; charset=utf-8", "Access-Control-Allow-Origin": "*" },
-              continue: true,
-            },
-            {
-              src: "^/\\.well-known/mcp/server-card\\.json$",
-              headers: { "Content-Type": "application/mcp-server-card+json; charset=utf-8", "Access-Control-Allow-Origin": "*" },
-              continue: true,
-            },
+            ...(ardEntries.length > 0
+              ? [{
+                  src: "^/\\.well-known/ard\\.json$",
+                  headers: { "Content-Type": "application/ard+json; charset=utf-8", "Access-Control-Allow-Origin": "*" },
+                  continue: true,
+                }]
+              : []),
+            ...(hasMcp
+              ? [{
+                  src: "^/\\.well-known/mcp/server-card\\.json$",
+                  headers: { "Content-Type": "application/mcp-server-card+json; charset=utf-8", "Access-Control-Allow-Origin": "*" },
+                  continue: true,
+                }]
+              : []),
             {
               src: "^/llms\\.txt$",
               headers: { "Content-Type": "text/markdown; charset=utf-8" },
@@ -165,23 +201,39 @@ export function buildAgentStackFiles({
       }
     : {
         path: "_headers",
-        content: `/*\n  Link: </.well-known/ard.json>; rel="ard"\n\n/.well-known/ard.json\n  Content-Type: application/ard+json; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/.well-known/ai-catalog.json\n  Content-Type: application/ai-catalog+json; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/.well-known/mcp/server-card.json\n  Content-Type: application/mcp-server-card+json; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/llms.txt\n  Content-Type: text/markdown; charset=utf-8\n`,
+        content: [
+          ...(ardEntries.length > 0
+            ? [
+                `/*\n  Link: </.well-known/ard.json>; rel="ard"`,
+                `/.well-known/ard.json\n  Content-Type: application/ard+json; charset=utf-8\n  Access-Control-Allow-Origin: *`,
+                `/.well-known/ai-catalog.json\n  Content-Type: application/ai-catalog+json; charset=utf-8\n  Access-Control-Allow-Origin: *`,
+              ]
+            : []),
+          ...(hasMcp
+            ? [`/.well-known/mcp/server-card.json\n  Content-Type: application/mcp-server-card+json; charset=utf-8\n  Access-Control-Allow-Origin: *`]
+            : []),
+          `/llms.txt\n  Content-Type: text/markdown; charset=utf-8`,
+        ].join("\n\n") + "\n",
       };
 
   const files = [
-    { path: ".well-known/ard.json", content: ardJson },
-    { path: ".well-known/ai-catalog.json", content: ardJson },
+    ...(ardEntries.length > 0
+      ? [
+          { path: ".well-known/ard.json", content: ardJson },
+          { path: ".well-known/ai-catalog.json", content: ardJson },
+        ]
+      : []),
     ...(hasMcp ? [{ path: ".well-known/mcp/server-card.json", content: mcpCardJson }] : []),
-    { path: ".well-known/agent-card.json", content: agentCardJson },
+    ...(hasA2a ? [{ path: ".well-known/agent-card.json", content: agentCardJson }] : []),
     { path: "llms.txt", content: llmsTxt },
     { path: "robots.txt", content: robotsTxt },
     headersFile,
   ];
 
-  return { domain: dom, files };
+  return { ok: true, domain: dom, files };
 }
 
-// --- Zero-dependency Pure-JS ZIP Writer (Method 0: STORE) ---
+// --- Zero-dependency Pure-JS ZIP Writer (Method 0: STORE) with real DOS UTC timestamps ---
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -198,8 +250,21 @@ function crc32(bytes) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-export function createZipBytes(files) {
+function toDosDateTime(date = new Date()) {
+  const y = Math.max(1980, Math.min(2107, date.getUTCFullYear()));
+  const m = date.getUTCMonth() + 1;
+  const d = date.getUTCDate();
+  const hh = date.getUTCHours();
+  const mm = date.getUTCMinutes();
+  const ss = Math.floor(date.getUTCSeconds() / 2);
+  const dosDate = ((y - 1980) << 9) | (m << 5) | d;
+  const dosTime = (hh << 11) | (mm << 5) | ss;
+  return { dosTime, dosDate };
+}
+
+export function createZipBytes(files, now = new Date()) {
   const enc = new TextEncoder();
+  const { dosTime, dosDate } = toDosDateTime(now);
   const localParts = [];
   const centralParts = [];
   let offset = 0;
@@ -215,6 +280,8 @@ export function createZipBytes(files) {
     lv.setUint16(4, 20, true);
     lv.setUint16(6, 0x0800, true);
     lv.setUint16(8, 0, true);
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
     lv.setUint32(14, crc, true);
     lv.setUint32(18, dataBytes.length, true);
     lv.setUint32(22, dataBytes.length, true);
@@ -230,6 +297,8 @@ export function createZipBytes(files) {
     cv.setUint16(6, 20, true);
     cv.setUint16(8, 0x0800, true);
     cv.setUint16(10, 0, true);
+    cv.setUint16(12, dosTime, true);
+    cv.setUint16(14, dosDate, true);
     cv.setUint32(16, crc, true);
     cv.setUint32(20, dataBytes.length, true);
     cv.setUint32(24, dataBytes.length, true);
