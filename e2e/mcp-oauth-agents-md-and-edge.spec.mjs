@@ -284,6 +284,14 @@ test.describe("Global Edge, SEO, A11y & CSP", () => {
     expect(ogPng.status()).toBe(200);
     expect(ogPng.headers()["content-type"]).toMatch(/image\/png/);
 
+    const favIco = await request.get("/favicon.ico");
+    expect(favIco.status()).toBe(200);
+    expect(favIco.headers()["content-type"]).toMatch(/image\/(x-icon|vnd\.microsoft\.icon)/);
+
+    const favPng = await request.get("/assets/favicon.png");
+    expect(favPng.status()).toBe(200);
+    expect(favPng.headers()["content-type"]).toMatch(/image\/png/);
+
     monitor.assertClean();
   });
 });
