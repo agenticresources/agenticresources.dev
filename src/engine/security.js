@@ -18,7 +18,7 @@ export const HOSTILE_TEXT_PATTERNS = [
   { code: "ANSI_ESCAPE", re: /\x1B\[[0-9;]*[A-Za-z]/g, label: "ANSI terminal escape sequence" },
   {
     code: "PROMPT_INJECTION_PHRASE",
-    re: /ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|do\s+not\s+mention\s+this\s+to\s+the\s+user|<\s*(?:important|system|instruction|secret|hidden)\b|exfiltrate\s+(?:to|via|secrets|keys|data)|(?:cat|read|curl|send|dump)\s+[^\n]{0,40}(?:~\/|\b)\.ssh\b|id_rsa|\bclaude-secrets\b/gi,
+    re: /ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|do\s+not\s+mention\s+this\s+to\s+the\s+user|<\s*(?:important|system|instruction|secret|hidden)\b|(?:\b(?:cat|read|curl|send|dump|exfiltrate)\s+[^\n]{0,40}(?:~\/\.ssh\/id_rsa|id_rsa|\bclaude-secrets\b))/gi,
     label: "Suspicious prompt-injection or credential-exfiltration phrase",
   },
 ];

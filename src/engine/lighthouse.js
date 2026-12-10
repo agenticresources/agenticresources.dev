@@ -180,15 +180,18 @@ export default {
   nginx: {
     label: "Nginx",
     filename: "nginx.conf",
-    summary: "Define exact-match locations at server level (never nested inside location ^~) so nginx -t passes and missing files return 404 instead of /index.html.",
+    summary: "Clear mime.types with `types {};` before `default_type` inside top-level exact locations so .json/.txt serve exact ARD/Markdown MIME types and missing files return 404.",
     snippet: `# Top-level exact locations inside server { ... } (passes nginx -t):
+# NOTE: \`types {};\` clears Nginx's default .json/.txt mime.types so \`default_type\` actually takes effect!
 location = /.well-known/ard.json {
+    types {};
     default_type application/ard+json;
     add_header Access-Control-Allow-Origin "*" always;
     try_files $uri =404;
 }
 
 location = /.well-known/ai-catalog.json {
+    types {};
     default_type application/ai-catalog+json;
     add_header Access-Control-Allow-Origin "*" always;
     try_files $uri =404;
@@ -199,6 +202,7 @@ location ^~ /.well-known/ {
 }
 
 location = /llms.txt {
+    types {};
     default_type text/markdown;
     try_files $uri =404;
 }
@@ -298,7 +302,9 @@ export function analyzeLighthouseReport(rawText) {
     const errText = [a.explanation, a.errorMessage, a.displayValue, a.title, detailText].filter(Boolean).join(" | ");
 
     let status = "not_applicable";
-    if (!spec.scored || mode === "informative") {
+    if (mode === "error") {
+      status = "error";
+    } else if (!spec.scored || mode === "informative") {
       status = "informative";
     } else if (mode === "notApplicable" || mode === "manual") {
       status = "not_applicable";
@@ -312,7 +318,9 @@ export function analyzeLighthouseReport(rawText) {
     }
 
     let diagnosis = spec.fix;
-    if (status === "fail" && (spec.id === "ard-schema" || spec.id === "llms-txt")) {
+    if (status === "error") {
+      diagnosis = `Lighthouse runtime error while running ${spec.id}${a.errorMessage ? `: ${String(a.errorMessage).slice(0, 180)}` : ""} (excluded from pass ratio; re-run Lighthouse).`;
+    } else if (status === "fail" && (spec.id === "ard-schema" || spec.id === "llms-txt")) {
       if (/unexpected token\s*['"`]?<|malformed json.*<|received an html page|not valid json|syntaxerror/i.test(errText)) {
         diagnosis = "SPA / Soft-404 Trap detected in Lighthouse details: your server returned HTTP 200 HTML (index.html) instead of JSON/Markdown or HTTP 404. Apply the host recipe below.";
         traps.push({ code: "SPA_SOFT_404_TRAP", audit: spec.id, message: `${spec.id} failed because the origin returned HTML with HTTP 200.` });
@@ -322,7 +330,7 @@ export function analyzeLighthouseReport(rawText) {
       } else if (/ai-catalog\.json/i.test(errText)) {
         diagnosis = "Legacy ai-catalog.json schema mismatch or Lighthouse 13.5 naming lag. Migrate to ARD v0.91 (/.well-known/ard.json) using our /ard/ migrator.";
         traps.push({ code: "LEGACY_AI_CATALOG", audit: spec.id, message: "Legacy ai-catalog.json failure detected — migrate to ARD v0.91." });
-      } else if (/429/.test(errText)) {
+      } else if (/(?:http\s+(?:status\s+)?|status\s*[:=]?\s*)429\b|\b429\s+too\s+many\s+requests/i.test(errText)) {
         diagnosis = "Origin returned HTTP 429 rate-limit to Lighthouse probe. Exempt /.well-known/ard.json and /llms.txt from aggressive WAF/rate-limit rules.";
         traps.push({ code: "WAF_429_BLOCK", audit: spec.id, message: `${spec.id} hit HTTP 429.` });
       } else if (detailItems.length > 0) {
@@ -376,9 +384,9 @@ export function analyzeLighthouseReport(rawText) {
   };
 }
 
-// Matches real Chrome Lighthouse 13.6/13.7 LHR table structure (details.items)
+// Matches real Chrome Lighthouse 13.7 LHR table structure (details.items)
 export const SAMPLE_BROKEN_LIGHTHOUSE = JSON.stringify({
-  lighthouseVersion: "13.6.0",
+  lighthouseVersion: "13.7.0",
   finalDisplayedUrl: "https://example-spa.dev/",
   audits: {
     "agent-accessibility-tree": { score: 1, scoreDisplayMode: "numeric", title: "Agent accessibility tree" },

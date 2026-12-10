@@ -1,6 +1,7 @@
 /**
  * AGENTS.md / CLAUDE.md / .cursorrules / SKILL.md Bloat Linter,
- * Prompt-Injection Scanner & Cross-Harness Converter.
+ * Precision Prompt-Injection Scanner & Cross-Harness Converter.
+ * Supports CRLF line endings and YAML folded/literal multi-line scalars (>- / |).
  */
 
 import { MAX_TEXT_BYTES, estimateTokens, scanHostileText, utf8Bytes } from "./security.js";
@@ -11,26 +12,69 @@ const LINTER_RULE_PATTERNS = [
   { re: /\brun\s+(?:pytest|vitest|jest|npm\s+test|cargo\s+test)\s+before\s+commit/i, hint: "Mechanical gate (enforce in git pre-commit / CI hook rather than repeating in prose)" },
 ];
 
+/**
+ * Minimal deterministic YAML frontmatter key/value parser supporting:
+ * - CRLF or LF line endings
+ * - single-line quoted/unquoted values
+ * - multi-line folded (>, >-, >+) and literal (|, |-, |+) block scalars
+ */
+function parseSimpleFrontmatter(normText) {
+  const m = normText.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+  if (!m) return null;
+  const fmLines = m[1].split("\n");
+  const fields = Object.create(null);
+  let i = 0;
+  while (i < fmLines.length) {
+    const line = fmLines[i];
+    const km = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!km) {
+      i += 1;
+      continue;
+    }
+    const key = km[1];
+    const rawVal = km[2].trim();
+    if (/^[>|][+-]?$/.test(rawVal)) {
+      const isFolded = rawVal.startsWith(">");
+      const block = [];
+      i += 1;
+      while (i < fmLines.length && (/^\s+/.test(fmLines[i]) || fmLines[i].trim() === "")) {
+        block.push(fmLines[i].trim());
+        i += 1;
+      }
+      while (block.length > 0 && block[block.length - 1] === "") block.pop();
+      fields[key] = isFolded ? block.join(" ").replace(/\s+/g, " ").trim() : block.join("\n").trim();
+    } else {
+      let val = rawVal;
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1).replace(/\\"/g, '"');
+      }
+      fields[key] = val;
+      i += 1;
+    }
+  }
+  return fields;
+}
+
 export function lintAgentInstructions(rawText, format = "auto") {
-  const text = String(rawText || "");
-  const bytes = utf8Bytes(text);
+  const raw = String(rawText || "");
+  const bytes = utf8Bytes(raw);
   if (bytes === 0) return { ok: false, code: "EMPTY_INPUT", message: "Paste AGENTS.md, CLAUDE.md, .cursorrules, or SKILL.md content." };
   if (bytes > MAX_TEXT_BYTES) {
     return { ok: false, code: "PAYLOAD_TOO_LARGE", message: `File is ${bytes.toLocaleString()} bytes (limit ${MAX_TEXT_BYTES.toLocaleString()} bytes).` };
   }
 
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  // Normalize CRLF -> LF once before all frontmatter & line parsing
+  const text = raw.replace(/\r\n?/g, "\n");
+  const lines = text.split("\n");
   const tokens = estimateTokens(text);
   const errors = [];
   const warnings = [];
   const suggestions = [];
 
-  // 1. Security / hidden prompt-injection & path-traversal scan
   for (const h of scanHostileText(text)) {
     (h.severity === "error" ? errors : warnings).push({ code: h.code, line: null, message: h.message });
   }
 
-  // Detect ../ path traversal in references or skill paths
   lines.forEach((line, i) => {
     if (/(?:\.\.[\\/]){1,}/.test(line)) {
       warnings.push({
@@ -41,29 +85,23 @@ export function lintAgentInstructions(rawText, format = "auto") {
     }
   });
 
-  // 2. Detect format
-  const hasFrontmatter = /^---\n[\s\S]*?\n---/.test(text);
+  const parsedFm = parseSimpleFrontmatter(text);
   let detected = format;
   if (detected === "auto") {
-    if (hasFrontmatter && /^name:\s*/m.test(text) && /^description:\s*/m.test(text)) detected = "skill-md";
+    if (parsedFm && Object.hasOwn(parsedFm, "name") && Object.hasOwn(parsedFm, "description")) detected = "skill-md";
     else if (/\.claude|CLAUDE\.md/i.test(text)) detected = "claude-md";
     else if (/globs:|alwaysApply:/i.test(text)) detected = "cursorrules";
     else detected = "agents-md";
   }
 
-  // 3. SKILL.md specific checks (agentskills.io / Anthropic Agent Skills format)
   let frontmatter = null;
   if (detected === "skill-md") {
-    const m = text.match(/^---\n([\s\S]*?)\n---/);
-    if (!m) {
+    if (!parsedFm) {
       errors.push({ code: "SKILL_MISSING_FRONTMATTER", line: 1, message: "SKILL.md requires YAML frontmatter delimited by `---` with `name` and `description`." });
     } else {
-      const fm = m[1];
-      const nameM = fm.match(/^name:\s*(.+)$/m);
-      const descM = fm.match(/^description:\s*(.+)$/m);
       frontmatter = {
-        name: nameM ? nameM[1].trim().replace(/^["']|["']$/g, "") : "",
-        description: descM ? descM[1].trim().replace(/^["']|["']$/g, "") : "",
+        name: parsedFm.name || "",
+        description: parsedFm.description || "",
       };
       if (!frontmatter.name) {
         errors.push({ code: "SKILL_MISSING_NAME", line: 1, message: "SKILL.md frontmatter requires `name`." });
@@ -73,12 +111,22 @@ export function lintAgentInstructions(rawText, format = "auto") {
       if (!frontmatter.description) {
         errors.push({ code: "SKILL_MISSING_DESCRIPTION", line: 1, message: "SKILL.md frontmatter requires `description` (used by agents to decide when to load the skill)." });
       } else if (frontmatter.description.length > 1024) {
-        warnings.push({ code: "SKILL_DESCRIPTION_LONG", line: 1, message: `SKILL.md description is ${frontmatter.description.length} chars (keep <= 1024 chars to avoid catalog bloat).` });
+        errors.push({
+          code: "SKILL_DESCRIPTION_TOO_LONG",
+          line: 1,
+          message: `SKILL.md description is ${frontmatter.description.length} chars (exceeds agentskills.io 1024-char hard limit).`,
+        });
       }
+    }
+    if (lines.length > 500 || tokens > 5000) {
+      errors.push({
+        code: "SKILL_OVERSIZED",
+        line: null,
+        message: `SKILL.md is ${lines.length} lines (~${tokens.toLocaleString()} tokens) — exceeds recommended 500-line / 5,000-token progressive-disclosure cap; split reference docs into sibling files.`,
+      });
     }
   }
 
-  // 4. Context-budget & bloat audit
   const headingCount = lines.filter((l) => /^#{1,4}\s+/.test(l)).length;
   const ruleLines = lines.filter((l) => /^\s*(?:[-*]|\d+\.)\s+/.test(l)).length;
 
@@ -88,7 +136,7 @@ export function lintAgentInstructions(rawText, format = "auto") {
     errors.push({
       code: "SEVERE_CONTEXT_BLOAT",
       line: null,
-      message: `~${tokens.toLocaleString()} tokens (${lines.length} lines) loaded on EVERY turn. Research & practitioner evals show instruction compliance drops sharply past ~2,500 tokens — split into progressive-disclosure SKILL.md files.`,
+      message: `~${tokens.toLocaleString()} tokens (${lines.length} lines) loaded on EVERY turn. Split into progressive-disclosure SKILL.md files.`,
     });
   } else if (tokens > 1800) {
     budgetGrade = "C (Bloated)";
@@ -109,7 +157,6 @@ export function lintAgentInstructions(rawText, format = "auto") {
     });
   }
 
-  // Flag rules better enforced by deterministic linters/hooks
   let offloadableCount = 0;
   lines.forEach((line, i) => {
     for (const pat of LINTER_RULE_PATTERNS) {
@@ -123,7 +170,6 @@ export function lintAgentInstructions(rawText, format = "auto") {
     }
   });
 
-  // Detect conflicting absolutes ("always X" and "never X" on common keywords)
   const lower = text.toLowerCase();
   for (const kw of ["mock", "comment", "typescript", "commit", "push", "refactor"]) {
     if (new RegExp(`\\balways\\b[^\\n]{0,40}\\b${kw}\\b`).test(lower) && new RegExp(`\\bnever\\b[^\\n]{0,40}\\b${kw}\\b`).test(lower)) {
@@ -152,17 +198,19 @@ export function lintAgentInstructions(rawText, format = "auto") {
 }
 
 export function convertInstructionFormat(rawText, target = "agents-md", skillName = "my-repo-skill") {
-  const cleaned = String(rawText || "").replace(/^---\n[\s\S]*?\n---\n*/, "").trim();
+  const norm = String(rawText || "").replace(/\r\n?/g, "\n");
+  const cleaned = norm.replace(/^---\n[\s\S]*?\n---\n*/, "").trim();
   const safeName = String(skillName || "my-repo-skill").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "") || "repo-skill";
 
   if (target === "skill-md") {
-    const firstLine = cleaned.split("\n").find((l) => l.trim() && !l.startsWith("#")) || "Repository workflow and coding conventions.";
-    return `---\nname: ${safeName}\ndescription: ${firstLine.slice(0, 180).replace(/:/g, " -")}\n---\n\n${cleaned}\n`;
+    const rawFirst = cleaned.split("\n").find((l) => l.trim() && !l.startsWith("#")) || "Repository workflow and coding conventions.";
+    // Strip leading Markdown list/blockquote markers and JSON-quote so output is always valid YAML
+    const cleanDesc = rawFirst.replace(/^\s*(?:[-*+>]|\d+\.)\s+/, "").trim().slice(0, 180) || "Repository workflow and coding conventions.";
+    return `---\nname: ${safeName}\ndescription: ${JSON.stringify(cleanDesc)}\n---\n\n${cleaned}\n`;
   }
   if (target === "claude-md-shim") {
     return `# CLAUDE.md\n\nRead and follow \`./AGENTS.md\` in this repository root.\n\n## Claude-Specific Overrides\n- Prefer deterministic test commands before declaring work complete.\n`;
   }
-  // Canonical lean AGENTS.md
   return `# AGENTS.md\n\n${cleaned}\n`;
 }
 

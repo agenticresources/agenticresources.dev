@@ -321,3 +321,54 @@ test("Task 2 RED->GREEN: RFC 9309 exact token match, full URL + % decoding, CRLF
   const multiHdr = validateMcpOAuth('WWW-Authenticate: Basic realm="legacy", Bearer realm="mcp", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp", scope="mcp:read"');
   assert.equal(multiHdr.ok, true);
 });
+
+test("Task 3 RED->GREEN: CRLF/folded SKILL.md YAML, bullet-safe converter, precision injection scan, Lighthouse 14290/error/13.7, Nginx types {}", () => {
+  // #10 CRLF Windows line endings + multi-line >- description in SKILL.md
+  const crlfSkill = "---\r\nname: my-skill\r\ndescription: >-\r\n  First line of folded\r\n  skill description.\r\n---\r\n\r\n# Body\r\nRun checks.\r\n";
+  const sk = lintAgentInstructions(crlfSkill, "auto");
+  assert.equal(sk.detectedFormat, "skill-md");
+  assert.equal(sk.ok, true);
+  assert.equal(sk.frontmatter.description, "First line of folded skill description.");
+
+  // #11 Converter strips leading `- ` bullet and quotes YAML safely
+  const conv = convertInstructionFormat("# Rules\n- First bullet: keep it clean\n- Second bullet", "skill-md", "clean-skill");
+  const convLint = lintAgentInstructions(conv, "skill-md");
+  assert.equal(convLint.ok, true);
+  assert.equal(/^description:\s+- /m.test(conv), false);
+
+  // #30 Legitimate security docs mentioning .ssh / exfiltrate + emoji ZWJ (👨‍💻) must NOT false-positive
+  const legitSec = "# Security Policy\nNever allow agents to exfiltrate credentials or touch ~/.ssh configs. Team lead: 👨\u200D💻\n";
+  const legitRes = lintAgentInstructions(legitSec, "agents-md");
+  assert.equal(legitRes.ok, true);
+  assert.equal(legitRes.warnings.filter((w) => w.code === "ZERO_WIDTH_CHAR" || w.code === "STRAY_ZWJ_CHAR").length, 0);
+
+  // #30 Oversized SKILL.md (> 500 lines) and description > 1024 chars MUST be errors
+  const longDesc = "a".repeat(1100);
+  const longSkill = `---\nname: big-skill\ndescription: ${longDesc}\n---\n` + "line\n".repeat(520);
+  const bigRes = lintAgentInstructions(longSkill, "skill-md");
+  assert.equal(bigRes.ok, false);
+  const bigCodes = new Set(bigRes.errors.map((e) => e.code));
+  assert.ok(bigCodes.has("SKILL_DESCRIPTION_TOO_LONG"));
+  assert.ok(bigCodes.has("SKILL_OVERSIZED"));
+
+  // #12 Lighthouse: "Fetched 14290 bytes" must NOT trigger WAF_429_BLOCK; error scoreDisplayMode excluded from ratio
+  const lhEdge = analyzeLighthouseReport(JSON.stringify({
+    lighthouseVersion: "13.7.0",
+    audits: {
+      "agent-accessibility-tree": { score: 1, scoreDisplayMode: "numeric" },
+      "cumulative-layout-shift": { score: null, scoreDisplayMode: "error", errorMessage: "Trace timed out" },
+      "llms-txt": { score: 0, scoreDisplayMode: "binary", details: { items: [{ message: "Fetched 14290 bytes but missing H1" }] } },
+      "ard-schema": { score: 1, scoreDisplayMode: "notApplicable" },
+    },
+  }));
+  assert.equal(lhEdge.ok, true);
+  assert.equal(lhEdge.ratio, "1/2");
+  assert.equal(lhEdge.audits.find((a) => a.id === "cumulative-layout-shift").status, "error");
+  assert.equal(lhEdge.traps.some((t) => t.code === "WAF_429_BLOCK"), false);
+
+  // #13 Nginx recipe clears mime.types with `types {}` before default_type
+  assert.match(SOFT_404_RECIPES.nginx.snippet, /types\s*\{\s*\}\s*;\s*\n\s*default_type\s+application\/ard\+json;/);
+
+  // #20 Sample Lighthouse report version is 13.7.0
+  assert.equal(JSON.parse(SAMPLE_BROKEN_LIGHTHOUSE).lighthouseVersion, "13.7.0");
+});
