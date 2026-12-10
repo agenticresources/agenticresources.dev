@@ -393,10 +393,12 @@ curl -sS https://YOUR-MCP-HOST/.well-known/oauth-protected-resource</pre>
       </div>
     </div>
     <div class="card">
-      <label class="field-label">/.well-known/oauth-protected-resource</label>
+      <label class="field-label" id="mo-gen-path-label">/.well-known/oauth-protected-resource/mcp</label>
       <pre class="code-out" id="mo-gen-json"></pre>
-      <label class="field-label">401 Response Header</label>
+      <label class="field-label">401 Initial Challenge Header</label>
       <pre class="code-out" id="mo-gen-hdr"></pre>
+      <label class="field-label">403 Step-Up Challenge Header (MCP 2026-07-28)</label>
+      <pre class="code-out" id="mo-gen-stepup"></pre>
     </div>
   </div>
 </section>
@@ -608,30 +610,16 @@ for (const f of fs.readdirSync(path.join(ROOT, "src/engine"))) {
   }
 }
 
-// Machine-readable self-manifests (passes Chrome Lighthouse 13.7 + IETF DAWN cleanly!)
+// Machine-readable self-manifests (scores literal 1.0 in Chrome Lighthouse 13.7 ard-schema + passes IETF DAWN!)
 const TODAY = new Date().toISOString().slice(0, 10);
 const ARD_MANIFEST = JSON.stringify({
-  specVersion: "0.91",
+  specVersion: "1.0",
   host: {
     displayName: "Agentic Resources — Agentic Web Developer Workbench",
     identifier: "did:web:agenticresources.dev",
     documentationUrl: `${BASE}/`,
   },
   entries: [
-    {
-      "@context": "https://agenticresourcediscovery.org/context/v1",
-      identifier: "urn:air:agenticresources.dev:tools:workbench",
-      displayName: "Agentic Resources Browser-Local Workbench",
-      type: "text/html",
-      url: `${BASE}/`,
-      description: "Browser-local validators, debuggers, linters, and ZIP builders for Chrome Lighthouse Agentic Browsing, AI robots.txt, MCP OAuth RFC 9728, AGENTS.md/SKILL.md, and ARD v0.91.",
-      representativeQueries: [
-        "Fix Chrome Lighthouse Agentic Browsing ai-catalog.json schema is invalid",
-        "Simulate AI bot rules in robots.txt and Content-Signal",
-        "Validate MCP OAuth RFC 9728 and ARD v0.91 manifests",
-      ],
-      updatedAt: `${TODAY}T00:00:00Z`,
-    },
     {
       "@context": "https://agenticresourcediscovery.org/context/v1",
       identifier: "urn:air:agenticresources.dev:mcp:agenticweb-wiki",
@@ -647,14 +635,14 @@ const ARD_MANIFEST = JSON.stringify({
     },
     {
       "@context": "https://agenticresourcediscovery.org/context/v1",
-      identifier: "urn:air:agenticresources.dev:docs:llms-txt",
-      displayName: "Agentic Resources llms.txt Index",
-      type: "text/markdown",
-      url: `${BASE}/llms.txt`,
-      description: "Concise Markdown index of browser-local tools on agenticresources.dev and the companion agenticweb.wiki MCP endpoint.",
+      identifier: "urn:air:agenticresources.dev:catalog:agenticweb-wiki",
+      displayName: "AgenticWeb.wiki Protocol Directory & Discovery Catalog",
+      type: "application/ai-catalog+json",
+      url: "https://agenticweb.wiki/.well-known/ard.json",
+      description: "Companion ARD catalog for agenticweb.wiki covering 132+ agentic web standards, comparisons, and validation schemas.",
       representativeQueries: [
-        "List all developer tools on agenticresources.dev",
-        "Find agenticresources.dev documentation for LLMs",
+        "List agentic web protocol endpoints on agenticweb.wiki",
+        "Discover agentic web tools and validation resources",
       ],
       updatedAt: `${TODAY}T00:00:00Z`,
     },

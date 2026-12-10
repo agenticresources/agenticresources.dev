@@ -109,11 +109,16 @@ export function applyHeaders(res: Response, pathname: string): Response {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.protocol === "http:") {
+      url.protocol = "https:";
+      return Response.redirect(url.toString(), 301);
+    }
+
     if (request.method !== "GET" && request.method !== "HEAD") {
       return applyHeaders(new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, HEAD" } }), "/");
     }
 
-    const url = new URL(request.url);
     const pathname = url.pathname;
     let res = await env.ASSETS.fetch(request);
 

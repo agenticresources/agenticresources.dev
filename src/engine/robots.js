@@ -1,12 +1,11 @@
 /**
  * RFC 9309 AI Crawler robots.txt Effective-Rule Simulator + Content-Signal & Agentmap Builder.
- * Implements exact RFC 9309 longest-matching user-agent group + longest path match (Allow wins ties).
+ * Uses a mathematically O(n*m) iterative wildcard matcher (zero RegExp backtracking / zero ReDoS).
  */
 
 import { MAX_TEXT_BYTES, utf8Bytes } from "./security.js";
 
 export const AI_BOTS = [
-  // Live Search & Retrieval
   { token: "OAI-SearchBot", org: "OpenAI", role: "search", desc: "Indexes pages for ChatGPT Search citations" },
   { token: "ChatGPT-User", org: "OpenAI", role: "live_fetch", desc: "On-demand user-triggered browsing in ChatGPT" },
   { token: "PerplexityBot", org: "Perplexity", role: "search", desc: "Indexes web pages for Perplexity search" },
@@ -17,7 +16,6 @@ export const AI_BOTS = [
   { token: "MistralAI-User", org: "Mistral", role: "live_fetch", desc: "User-triggered fetches in Le Chat" },
   { token: "Applebot", org: "Apple", role: "search", desc: "Siri / Spotlight / Apple search indexing" },
   { token: "Googlebot", org: "Google", role: "search", desc: "Google Search & AI Overviews indexing" },
-  // Training & Bulk Crawlers
   { token: "GPTBot", org: "OpenAI", role: "training", desc: "Model training crawler (separate from OAI-SearchBot)" },
   { token: "ClaudeBot", org: "Anthropic", role: "training", desc: "Anthropic bulk web crawler" },
   { token: "Google-Extended", org: "Google", role: "training", desc: "Controls Gemini training/grounding opt-out (does not block Google Search)" },
@@ -29,6 +27,43 @@ export const AI_BOTS = [
   { token: "cohere-ai", org: "Cohere", role: "training", desc: "Cohere retrieval & training crawler" },
   { token: "Diffbot", org: "Diffbot", role: "training", desc: "Structured knowledge-graph scraper" },
 ];
+
+/**
+ * ReDoS-proof O(n*m) RFC 9309 wildcard matcher (* matches 0+ chars, trailing $ anchors end).
+ * Collapses consecutive '*' and uses standard two-pointer star-backtracking.
+ */
+export function matchRobotsPattern(pattern, targetPath) {
+  if (!pattern) return false;
+  const anchoredEnd = pattern.endsWith("$");
+  const rawPat = anchoredEnd ? pattern.slice(0, -1) : pattern;
+  // Collapse consecutive wildcards and append implicit trailing '*' when unanchored
+  const pat = rawPat.replace(/\*+/g, "*") + (anchoredEnd ? "" : "*");
+  const text = String(targetPath || "");
+
+  let pi = 0;
+  let ti = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+
+  while (ti < text.length) {
+    if (pi < pat.length && pat[pi] === text[ti]) {
+      pi += 1;
+      ti += 1;
+    } else if (pi < pat.length && pat[pi] === "*") {
+      starIdx = pi;
+      matchIdx = ti;
+      pi += 1;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx += 1;
+      ti = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pat.length && pat[pi] === "*") pi += 1;
+  return pi === pat.length;
+}
 
 function parseRobotsGroups(raw) {
   const lines = String(raw || "").replace(/\r\n?/g, "\n").split("\n");
@@ -81,17 +116,8 @@ function parseRobotsGroups(raw) {
   return { groups, sitemaps, agentmaps, contentSignals, warnings };
 }
 
-function robotsPatternToRegex(pattern) {
-  // Linear-time wildcard matching for RFC 9309 (* and trailing $)
-  const ends = pattern.endsWith("$");
-  const body = ends ? pattern.slice(0, -1) : pattern;
-  const escaped = body.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^\\n]*");
-  return new RegExp("^" + escaped + (ends ? "$" : ""));
-}
-
 function evaluateBotOnPath(groups, botToken, targetPath) {
   const tokenLower = botToken.toLowerCase();
-  // RFC 9309: longest matching User-agent product token wins; fallback to "*"
   let bestLen = -1;
   let matchingRules = [];
   let matchedAgent = null;
@@ -115,7 +141,6 @@ function evaluateBotOnPath(groups, botToken, targetPath) {
       matchingRules = [...g.rules];
       matchedAgent = groupAgent;
     } else if (groupBest === bestLen && groupBest >= 0) {
-      // RFC 9309 §2.2.1: merge multiple groups with the same User-agent
       matchingRules.push(...g.rules);
     }
   }
@@ -128,15 +153,13 @@ function evaluateBotOnPath(groups, botToken, targetPath) {
   let winningLen = -1;
   for (const r of matchingRules) {
     if (r.pattern === "") {
-      // Empty Disallow means allow all (lowest specificity)
       if (r.type === "disallow" && winningLen < 0) {
         winningRule = { ...r, effective: "allow" };
         winningLen = 0;
       }
       continue;
     }
-    const re = robotsPatternToRegex(r.pattern);
-    if (re.test(targetPath)) {
+    if (matchRobotsPattern(r.pattern, targetPath)) {
       const len = r.pattern.length;
       if (len > winningLen || (len === winningLen && r.type === "allow")) {
         winningLen = len;
@@ -181,7 +204,6 @@ export function simulateRobots(rawText, targetPath = "/") {
     };
   });
 
-  // Catch silent wildcard block affecting search bots
   const blockedSearch = results.filter((r) => (r.role === "search" || r.role === "live_fetch") && !r.allowed);
   if (blockedSearch.length > 0) {
     warnings.push({

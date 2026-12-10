@@ -319,6 +319,8 @@ function initMcpOAuthTool() {
   const gIss = document.getElementById("mo-gen-issuer");
   const gJson = document.getElementById("mo-gen-json");
   const gHdr = document.getElementById("mo-gen-hdr");
+  const gStepUp = document.getElementById("mo-gen-stepup");
+  const gPathLbl = document.getElementById("mo-gen-path-label");
 
   function run() {
     clear(out);
@@ -345,6 +347,8 @@ function initMcpOAuthTool() {
     });
     gJson.textContent = tpl.resourceMetadataJson;
     gHdr.textContent = tpl.wwwAuthenticateHeader;
+    if (gStepUp) gStepUp.textContent = tpl.stepUpHeader;
+    if (gPathLbl) gPathLbl.textContent = tpl.resourceMetadataPath;
   }
 
   document.getElementById("mo-run").addEventListener("click", run);
@@ -429,6 +433,7 @@ function initArdTool() {
     }
     for (const e of res.errors) out.appendChild(findingCard("error", e.code, e.path, e.message));
     for (const w of res.warnings) out.appendChild(findingCard("warn", w.code, w.path, w.message));
+    for (const inf of res.infos || []) out.appendChild(findingCard("ok", inf.code, inf.path, inf.message));
   }
 
   function runMigrate() {

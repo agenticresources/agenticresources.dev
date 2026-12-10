@@ -1,7 +1,7 @@
 /**
  * Chrome Lighthouse 13.7 "Agentic Browsing" JSON Debugger & SPA Soft-404 Fix Generator.
- * Covers all 7 audits: agent-accessibility-tree, cumulative-layout-shift,
- * webmcp-form-coverage, webmcp-schema-validity, webmcp-registered-tools, llms-txt, ard-schema.
+ * Parses real Lighthouse LHR audit structures including details.items tables
+ * (ard-schema: {element, issue, severity}; llms-txt: {message}).
  */
 
 import { MAX_LIGHTHOUSE_BYTES, safeJsonParse } from "./security.js";
@@ -68,12 +68,9 @@ export const AGENTIC_BROWSING_AUDITS = [
 export const SOFT_404_RECIPES = {
   "cloudflare-pages": {
     label: "Cloudflare Pages / Workers Assets",
-    filename: "_headers + worker/redirect config",
+    filename: "_headers + wrangler.jsonc",
     summary: "Stop SPA catch-alls from serving index.html on /.well-known/* and set exact ARD Content-Type.",
-    snippet: `# 1. Put real files in /public/.well-known/ard.json (and /public/llms.txt)
-#    OR disable SPA catch-all for /.well-known/* in your Worker/Functions.
-#
-# 2. Add /public/_headers:
+    snippet: `# 1. Add /public/_headers:
 /.well-known/ard.json
   Content-Type: application/ard+json; charset=utf-8
   Access-Control-Allow-Origin: *
@@ -85,45 +82,44 @@ export const SOFT_404_RECIPES = {
 /llms.txt
   Content-Type: text/markdown; charset=utf-8
 
-# 3. In wrangler.jsonc (Workers Assets), use real 404-page (NOT single-page-application)
-#    or handle /.well-known/* explicitly before falling back to index.html:
-#    if (url.pathname.startsWith('/.well-known/') || url.pathname === '/llms.txt') {
-#      const asset = await env.ASSETS.fetch(request);
-#      return asset.status === 404 ? new Response('Not Found', { status: 404 }) : asset;
+# 2. In a Workers Assets entry (wrangler.jsonc: "not_found_handling": "404-page"):
+#    Intercept missing /.well-known/* and /llms.txt BEFORE any SPA fallback:
+#    const res = await env.ASSETS.fetch(request);
+#    if (res.status === 404 && (url.pathname.startsWith('/.well-known/') || url.pathname === '/llms.txt')) {
+#      return new Response('Not Found\\n', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
 #    }`,
   },
   vercel: {
     label: "Vercel (SPA / Vite / React)",
     filename: "vercel.json",
-    summary: "Exclude /.well-known/* and /llms.txt from the SPA rewrite to /index.html so missing manifests return real 404.",
-    snippet: `{
-  "rewrites": [
-    {
-      "source": "/((?!\\.well-known/|llms\\.txt|robots\\.txt|sitemap\\.xml).*)",
-      "destination": "/index.html"
-    }
-  ],
-  "headers": [
-    {
-      "source": "/.well-known/ard.json",
-      "headers": [
-        { "key": "Content-Type", "value": "application/ard+json; charset=utf-8" },
-        { "key": "Access-Control-Allow-Origin", "value": "*" }
-      ]
-    },
-    {
-      "source": "/llms.txt",
-      "headers": [
-        { "key": "Content-Type", "value": "text/markdown; charset=utf-8" }
-      ]
-    }
-  ]
-}`,
+    summary: "Use Vercel filesystem routing first, return real 404 for absent /.well-known/* and /llms.txt, then fall back to /index.html without breaking static assets.",
+    snippet: JSON.stringify({
+      routes: [
+        {
+          src: "^/\\.well-known/ard\\.json$",
+          headers: {
+            "Content-Type": "application/ard+json; charset=utf-8",
+            "Access-Control-Allow-Origin": "*",
+          },
+          continue: true,
+        },
+        {
+          src: "^/llms\\.txt$",
+          headers: {
+            "Content-Type": "text/markdown; charset=utf-8",
+          },
+          continue: true,
+        },
+        { handle: "filesystem" },
+        { src: "^/(?:\\.well-known/.*|llms\\.txt|robots\\.txt|sitemap\\.xml)$", status: 404 },
+        { src: "^/.*$", dest: "/index.html" },
+      ],
+    }, null, 2),
   },
   nextjs: {
     label: "Next.js (App Router)",
     filename: "next.config.mjs",
-    summary: "Serve /.well-known/ard.json with application/ard+json and prevent middleware rewrites from swallowing 404s.",
+    summary: "Serve /.well-known/ard.json with application/ard+json and exclude /.well-known/ and /llms.txt from middleware rewrites.",
     snippet: `// next.config.mjs
 export default {
   async headers() {
@@ -153,7 +149,7 @@ export default {
   netlify: {
     label: "Netlify",
     filename: "netlify.toml",
-    summary: "Place static files in public/.well-known/ and ensure _redirects does not use force=true over missing well-known files.",
+    summary: "Return real 404 for missing /.well-known/* and /llms.txt before the SPA fallback rule.",
     snippet: `[[headers]]
   for = "/.well-known/ard.json"
   [headers.values]
@@ -165,9 +161,14 @@ export default {
   [headers.values]
     Content-Type = "text/markdown; charset=utf-8"
 
-# Return real 404 for absent well-known paths BEFORE SPA catch-all:
+# Serve static files when present; return real 404 for absent well-known paths (force = false):
 [[redirects]]
   from = "/.well-known/*"
+  to = "/404.html"
+  status = 404
+
+[[redirects]]
+  from = "/llms.txt"
   to = "/404.html"
   status = 404
 
@@ -179,14 +180,22 @@ export default {
   nginx: {
     label: "Nginx",
     filename: "nginx.conf",
-    summary: "Stop try_files from falling back to /index.html on /.well-known/* and /llms.txt.",
-    snippet: `location ^~ /.well-known/ {
+    summary: "Define exact-match locations at server level (never nested inside location ^~) so nginx -t passes and missing files return 404 instead of /index.html.",
+    snippet: `# Top-level exact locations inside server { ... } (passes nginx -t):
+location = /.well-known/ard.json {
+    default_type application/ard+json;
+    add_header Access-Control-Allow-Origin "*" always;
     try_files $uri =404;
-    location = /.well-known/ard.json {
-        default_type application/ard+json;
-        add_header Access-Control-Allow-Origin "*" always;
-        try_files $uri =404;
-    }
+}
+
+location = /.well-known/ai-catalog.json {
+    default_type application/ai-catalog+json;
+    add_header Access-Control-Allow-Origin "*" always;
+    try_files $uri =404;
+}
+
+location ^~ /.well-known/ {
+    try_files $uri =404;
 }
 
 location = /llms.txt {
@@ -205,8 +214,8 @@ location / {
     summary: "Serve static .well-known JSON with proper MIME type and stop WP rewrite rules from returning 200 HTML for missing manifests.",
     snippet: `<IfModule mod_rewrite.c>
 RewriteEngine On
-# If /.well-known/ard.json or ai-catalog.json does not exist on disk, return real 404:
-RewriteCond %{REQUEST_URI} ^/\\.well-known/(ard|ai-catalog)\\.json$ [NC]
+# If /.well-known/ard.json, ai-catalog.json, or /llms.txt does not exist on disk, return real 404:
+RewriteCond %{REQUEST_URI} ^(?:/\\.well-known/(?:ard|ai-catalog)\\.json|/llms\\.txt)$ [NC]
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteRule ^ - [R=404,L]
 </IfModule>
@@ -217,6 +226,24 @@ RewriteRule ^ - [R=404,L]
 </Files>`,
   },
 };
+
+function extractAuditDetailItems(auditObj) {
+  const items = auditObj && auditObj.details && Array.isArray(auditObj.details.items) ? auditObj.details.items : [];
+  const extracted = [];
+  for (const it of items) {
+    if (!it || typeof it !== "object") continue;
+    // ard-schema uses {element, issue, severity}; llms-txt uses {message}; general audits may use text/description/error
+    const msg = [it.issue, it.message, it.description, it.error, it.reason]
+      .filter((v) => typeof v === "string" && v.trim())
+      .join(" — ");
+    const elem = typeof it.element === "string" ? it.element : (typeof it.url === "string" ? it.url : "");
+    const sev = typeof it.severity === "string" ? it.severity : "";
+    if (msg) {
+      extracted.push({ element: elem.slice(0, 140), issue: msg.slice(0, 260), severity: sev.slice(0, 40) });
+    }
+  }
+  return extracted;
+}
 
 export function analyzeLighthouseReport(rawText) {
   const parsed = safeJsonParse(rawText, { maxBytes: MAX_LIGHTHOUSE_BYTES, maxDepth: 40, maxNodes: 250000 });
@@ -230,7 +257,6 @@ export function analyzeLighthouseReport(rawText) {
   }
 
   const root = parsed.value;
-  // Support both raw Lighthouse LHR and PageSpeed Insights API wrapper ({ lighthouseResult: ... })
   const lhr = root && typeof root === "object" && root.lighthouseResult ? root.lighthouseResult : root;
   const audits = lhr && typeof lhr === "object" && lhr.audits && typeof lhr.audits === "object" ? lhr.audits : null;
   if (!audits) {
@@ -259,6 +285,7 @@ export function analyzeLighthouseReport(rawText) {
         status: "missing_in_report",
         score: null,
         displayValue: "",
+        detailItems: [],
         diagnosis: "Audit not present in this Lighthouse report (requires Lighthouse 13.5+ for ard-schema, 13.6+ for ARD v0.91).",
       });
       continue;
@@ -266,7 +293,9 @@ export function analyzeLighthouseReport(rawText) {
 
     const mode = a.scoreDisplayMode || "";
     const score = typeof a.score === "number" ? a.score : null;
-    const errText = [a.explanation, a.errorMessage, a.displayValue, a.title].filter(Boolean).join(" | ");
+    const detailItems = extractAuditDetailItems(a);
+    const detailText = detailItems.map((d) => `${d.element} ${d.issue}`).join(" | ");
+    const errText = [a.explanation, a.errorMessage, a.displayValue, a.title, detailText].filter(Boolean).join(" | ");
 
     let status = "not_applicable";
     if (!spec.scored || mode === "informative") {
@@ -284,18 +313,28 @@ export function analyzeLighthouseReport(rawText) {
 
     let diagnosis = spec.fix;
     if (status === "fail" && (spec.id === "ard-schema" || spec.id === "llms-txt")) {
-      if (/unexpected token\s*['"`]?<|html|not valid json|syntaxerror/i.test(errText)) {
-        diagnosis = "SPA / Soft-404 Trap detected: your server returned 200 OK HTML (index.html) instead of JSON/Markdown or HTTP 404. Apply the host recipe below.";
-        traps.push({ code: "SPA_SOFT_404_TRAP", audit: spec.id, message: `${spec.id} failed because the server returned HTML with HTTP 200.` });
+      if (/unexpected token\s*['"`]?<|malformed json.*<|received an html page|not valid json|syntaxerror/i.test(errText)) {
+        diagnosis = "SPA / Soft-404 Trap detected in Lighthouse details: your server returned HTTP 200 HTML (index.html) instead of JSON/Markdown or HTTP 404. Apply the host recipe below.";
+        traps.push({ code: "SPA_SOFT_404_TRAP", audit: spec.id, message: `${spec.id} failed because the origin returned HTML with HTTP 200.` });
+      } else if (/advertised ard manifest location could not be loaded|http status 404/i.test(errText)) {
+        diagnosis = "Broken advertised ARD link: your robots.txt Agentmap:, HTML <link rel=\"ard\">, or HTTP Link header points to a missing URL.";
+        traps.push({ code: "BROKEN_ADVERTISED_ARD_LINK", audit: spec.id, message: "An advertised ARD location returned an error status." });
       } else if (/ai-catalog\.json/i.test(errText)) {
         diagnosis = "Legacy ai-catalog.json schema mismatch or Lighthouse 13.5 naming lag. Migrate to ARD v0.91 (/.well-known/ard.json) using our /ard/ migrator.";
         traps.push({ code: "LEGACY_AI_CATALOG", audit: spec.id, message: "Legacy ai-catalog.json failure detected — migrate to ARD v0.91." });
       } else if (/429/.test(errText)) {
         diagnosis = "Origin returned HTTP 429 rate-limit to Lighthouse probe. Exempt /.well-known/ard.json and /llms.txt from aggressive WAF/rate-limit rules.";
         traps.push({ code: "WAF_429_BLOCK", audit: spec.id, message: `${spec.id} hit HTTP 429.` });
+      } else if (detailItems.length > 0) {
+        diagnosis = detailItems.map((d) => (d.element ? `[${d.element}] ${d.issue}` : d.issue)).join(" • ");
       }
     } else if (status === "pass_warn" && spec.id === "ard-schema") {
-      diagnosis = "Scored 0.9 (counts as Pass, but has best-practice warnings): check legacy ai-catalog.json path, missing representativeQueries (2-5), or deprecated media types.";
+      if (/legacy location/i.test(errText)) {
+        traps.push({ code: "LEGACY_DISCOVERY_WARNING", audit: spec.id, message: "Manifest was only found via legacy ai-catalog path (score 0.9)." });
+      }
+      diagnosis = detailItems.length > 0
+        ? `Scored 0.9 (counts as Pass with warnings): ${detailItems.map((d) => (d.element ? `[${d.element}] ${d.issue}` : d.issue)).join(" • ")}`
+        : "Scored 0.9 (counts as Pass with warnings): check media types, legacy ai-catalog path, or representativeQueries (2-5).";
     } else if (status === "pass") {
       diagnosis = "Passing.";
     } else if (status === "not_applicable") {
@@ -308,11 +347,11 @@ export function analyzeLighthouseReport(rawText) {
       score,
       displayValue: typeof a.displayValue === "string" ? a.displayValue.slice(0, 140) : "",
       explanation: typeof a.explanation === "string" ? a.explanation.slice(0, 220) : "",
+      detailItems,
       diagnosis,
     });
   }
 
-  // Check for the pre-13.7 robots-txt Agentmap SEO conflict
   const robotsAudit = audits["robots-txt"];
   if (robotsAudit && robotsAudit.score === 0) {
     const rawItems = JSON.stringify(robotsAudit.details || "");
@@ -337,6 +376,7 @@ export function analyzeLighthouseReport(rawText) {
   };
 }
 
+// Matches real Chrome Lighthouse 13.6/13.7 LHR table structure (details.items)
 export const SAMPLE_BROKEN_LIGHTHOUSE = JSON.stringify({
   lighthouseVersion: "13.6.0",
   finalDisplayedUrl: "https://example-spa.dev/",
@@ -350,13 +390,27 @@ export const SAMPLE_BROKEN_LIGHTHOUSE = JSON.stringify({
       score: 0,
       scoreDisplayMode: "binary",
       title: "llms.txt is invalid",
-      explanation: "Fetched /llms.txt returned HTTP 200 text/html (<!doctype html>) instead of Markdown.",
+      details: {
+        type: "table",
+        items: [
+          { message: "Received an HTML page instead of the llms.txt file. The server may have returned a fallback page because the file is missing." },
+        ],
+      },
     },
     "ard-schema": {
       score: 0,
       scoreDisplayMode: "numeric",
-      title: "ai-catalog.json schema is invalid",
-      explanation: "SyntaxError: Unexpected token '<', \"<!doctype \"... is not valid JSON at /.well-known/ai-catalog.json",
+      title: "ARD manifest is invalid",
+      details: {
+        type: "table",
+        items: [
+          {
+            element: "Root",
+            issue: "Malformed JSON in manifest: SyntaxError: Unexpected token '<', \"<!doctype \"... is not valid JSON",
+            severity: "Error",
+          },
+        ],
+      },
     },
     "robots-txt": {
       score: 0,

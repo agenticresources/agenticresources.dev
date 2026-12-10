@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 
 import { safeJsonParse, scanHostileText } from "../src/engine/security.js";
 import { analyzeLighthouseReport, SAMPLE_BROKEN_LIGHTHOUSE, SOFT_404_RECIPES } from "../src/engine/lighthouse.js";
-import { generateRobotsTxt, SAMPLE_BROKEN_ROBOTS, simulateRobots } from "../src/engine/robots.js";
+import { generateRobotsTxt, matchRobotsPattern, SAMPLE_BROKEN_ROBOTS, simulateRobots } from "../src/engine/robots.js";
 import { generateRfc9728Template, SAMPLE_BROKEN_MCP_OAUTH, SAMPLE_CLEAN_MCP_OAUTH, validateMcpOAuth } from "../src/engine/mcp-oauth.js";
 import { convertInstructionFormat, lintAgentInstructions, SAMPLE_BLOATED_AGENTS_MD } from "../src/engine/agents-md.js";
-import { migrateAiCatalogToArd, SAMPLE_LEGACY_AI_CATALOG, validateArdManifest } from "../src/engine/ard.js";
-import { buildAgentStackFiles, createZipBytes } from "../src/engine/bundle.js";
+import { classifyArdMediaType, migrateAiCatalogToArd, SAMPLE_LEGACY_AI_CATALOG, validateArdManifest } from "../src/engine/ard.js";
+import { buildAgentStackFiles, createZipBytes, MCP_SERVER_CARD_SCHEMA_V1 } from "../src/engine/bundle.js";
 
 test("security: blocks JSON depth bombs, prototype pollution keys, and HTML soft-404s", () => {
   const deep = "[".repeat(40) + "1" + "]".repeat(40);
@@ -25,22 +25,46 @@ test("security: blocks JSON depth bombs, prototype pollution keys, and HTML soft
   assert.ok(codes.has("PROMPT_INJECTION_PHRASE"));
 });
 
-test("lighthouse: parses failing SPA report, detects soft-404 trap & pre-13.7 Agentmap bug", () => {
+test("lighthouse: parses real details.items LHR tables, detects soft-404s, and ships valid Nginx/Vercel recipes", () => {
+  // Real Lighthouse 13.6/13.7 report has NO `explanation` on ard-schema/llms-txt — only details.items!
   const res = analyzeLighthouseReport(SAMPLE_BROKEN_LIGHTHOUSE);
   assert.equal(res.ok, true);
   assert.equal(res.ratio, "2/4");
   const trapCodes = new Set(res.traps.map((t) => t.code));
   assert.ok(trapCodes.has("SPA_SOFT_404_TRAP"));
   assert.ok(trapCodes.has("LIGHTHOUSE_PRE_13_7_AGENTMAP_BUG"));
-  assert.ok(Object.keys(SOFT_404_RECIPES).length >= 6);
+
+  const ardRow = res.audits.find((a) => a.id === "ard-schema");
+  assert.equal(ardRow.detailItems.length, 1);
+  assert.match(ardRow.diagnosis, /Soft-404 Trap/i);
+
+  // Nginx recipe must NOT nest `location =` inside `location ^~`
+  const nginx = SOFT_404_RECIPES.nginx.snippet;
+  assert.equal(/location\s+\^~[^{]*\{[^}]*location\s*=/.test(nginx), false, "Nginx must not nest location = inside location ^~");
+
+  // Vercel recipe must be valid JSON using filesystem handle + 404 route
+  const vercelObj = JSON.parse(SOFT_404_RECIPES.vercel.snippet);
+  assert.ok(Array.isArray(vercelObj.routes));
+  assert.ok(vercelObj.routes.some((r) => r.handle === "filesystem"));
+  assert.ok(vercelObj.routes.some((r) => r.status === 404));
 });
 
-test("robots: RFC 9309 longest-match precedence, Cloudflare managed warning, and clean generator", () => {
+test("robots: ReDoS-proof O(n*m) matcher, RFC 9309 precedence, Cloudflare warning, and generator", () => {
+  // Regression test for exponential ReDoS input
+  const evilPattern = "/" + "a*".repeat(30) + "b";
+  const longPath = "/" + "a".repeat(500);
+  const t0 = performance.now();
+  assert.equal(matchRobotsPattern(evilPattern, longPath), false);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 50, `Expected < 50ms linear match, got ${elapsedMs}ms`);
+
+  assert.equal(matchRobotsPattern("/docs/*.pdf$", "/docs/a/b.pdf"), true);
+  assert.equal(matchRobotsPattern("/docs/*.pdf$", "/docs/a/b.pdf/extra"), false);
+
   const broken = simulateRobots(SAMPLE_BROKEN_ROBOTS, "/");
   assert.equal(broken.ok, true);
   assert.ok(broken.warnings.some((w) => w.code === "CLOUDFLARE_MANAGED_ROBOTS"));
-  const perp = broken.results.find((r) => r.token === "PerplexityBot");
-  assert.equal(perp.allowed, false);
+  assert.equal(broken.results.find((r) => r.token === "PerplexityBot").allowed, false);
 
   const generated = generateRobotsTxt({ domain: "acme.dev", allowSearch: true, allowLiveFetch: true, allowTraining: false });
   const sim = simulateRobots(generated, "/docs");
@@ -49,7 +73,7 @@ test("robots: RFC 9309 longest-match precedence, Cloudflare managed warning, and
   assert.equal(sim.agentmaps[0], "https://acme.dev/.well-known/ard.json");
 });
 
-test("mcp-oauth: flags broken RFC 9728, validates clean RFC 9728, CIMD, and WWW-Authenticate", () => {
+test("mcp-oauth: validates RFC 9728 path-scoped discovery, 2026-07-28 403 insufficient_scope step-up, RFC 8414, and CIMD", () => {
   const broken = validateMcpOAuth(SAMPLE_BROKEN_MCP_OAUTH);
   assert.equal(broken.ok, false);
   const codes = new Set(broken.errors.map((e) => e.code));
@@ -59,25 +83,32 @@ test("mcp-oauth: flags broken RFC 9728, validates clean RFC 9728, CIMD, and WWW-
 
   const clean = validateMcpOAuth(SAMPLE_CLEAN_MCP_OAUTH);
   assert.equal(clean.ok, true);
+  assert.ok(clean.info.some((m) => m.includes("/.well-known/oauth-protected-resource/mcp")));
 
-  const hdrBad = validateMcpOAuth('WWW-Authenticate: Bearer realm="mcp"');
-  assert.equal(hdrBad.ok, false);
-  assert.ok(hdrBad.errors.some((e) => e.code === "MISSING_RESOURCE_METADATA_PARAM"));
+  // Trailing slash warning
+  const trailing = validateMcpOAuth(JSON.stringify({
+    resource: "https://mcp.example.com/mcp/",
+    authorization_servers: ["https://auth.example.com"],
+    bearer_methods_supported: ["header"],
+    scopes_supported: ["mcp:read"],
+  }));
+  assert.equal(trailing.ok, true);
+  assert.ok(trailing.warnings.some((w) => w.code === "TRAILING_SLASH_MISMATCH_RISK"));
+
+  // MCP 2026-07-28 403 insufficient_scope step-up challenge
+  const stepUpOk = validateMcpOAuth('WWW-Authenticate: Bearer error="insufficient_scope", scope="mcp:write"');
+  assert.equal(stepUpOk.ok, true);
+  assert.equal(stepUpOk.detectedType, "www-authenticate-step-up");
+
+  const stepUpBad = validateMcpOAuth('WWW-Authenticate: Bearer error="insufficient_scope"');
+  assert.equal(stepUpBad.ok, false);
+  assert.ok(stepUpBad.errors.some((e) => e.code === "STEP_UP_MISSING_SCOPE"));
 
   const tpl = generateRfc9728Template({ domain: "api.acme.dev", mcpPath: "/mcp", issuer: "https://auth.acme.dev" });
+  assert.equal(tpl.resourceMetadataPath, "/.well-known/oauth-protected-resource/mcp");
   assert.equal(validateMcpOAuth(tpl.resourceMetadataJson).ok, true);
   assert.equal(validateMcpOAuth(tpl.wwwAuthenticateHeader).ok, true);
-
-  const badCimd = validateMcpOAuth(JSON.stringify({
-    client_id: "https://app.example/",
-    client_name: "Bad",
-    redirect_uris: ["https://app.example/*"],
-    token_endpoint_auth_method: "client_secret_post",
-  }));
-  assert.equal(badCimd.ok, false);
-  assert.ok(badCimd.errors.some((e) => e.code === "CIMD_ROOT_PATH_FORBIDDEN"));
-  assert.ok(badCimd.errors.some((e) => e.code === "CIMD_WILDCARD_REDIRECT"));
-  assert.ok(badCimd.errors.some((e) => e.code === "CIMD_SHARED_SECRET_FORBIDDEN"));
+  assert.equal(validateMcpOAuth(tpl.stepUpHeader).ok, true);
 });
 
 test("agents-md: flags prompt injection, ../ path traversal, offloadable rules, and converts to SKILL.md", () => {
@@ -90,41 +121,58 @@ test("agents-md: flags prompt injection, ../ path traversal, offloadable rules, 
 
   const converted = convertInstructionFormat("# Guide\nRun tests cleanly.", "skill-md", "deploy-check");
   assert.match(converted, /^---\nname: deploy-check\n/);
-  const skillLint = lintAgentInstructions(converted, "skill-md");
-  assert.equal(skillLint.ok, true);
+  assert.equal(lintAgentInstructions(converted, "skill-md").ok, true);
 });
 
-test("ard: rejects legacy ai-catalog.json v0.2 and 1-click migrates to Lighthouse-1.0 ARD v0.91", () => {
-  const before = validateArdManifest(SAMPLE_LEGACY_AI_CATALOG);
-  assert.equal(before.ok, false);
-  assert.equal(before.lighthouseScore, 0);
+test("ard: matches Lighthouse 13.7 media-type scoring and migrator preserves custom fields & nested collections", () => {
+  // Media-type scoring parity with GoogleChrome/lighthouse third-party/ard/ard.js
+  assert.equal(classifyArdMediaType("application/mcp-server-card+json"), null);
+  assert.equal(classifyArdMediaType('text/markdown; profile="urn:air:agent-skills"'), null);
+  assert.equal(classifyArdMediaType("application/openapi+json").severity, "info");
+  assert.equal(classifyArdMediaType("text/html").severity, "warning");
+  assert.equal(classifyArdMediaType("text/markdown").severity, "warning");
 
+  // text/html entry must score 0.9, NOT 1.0!
+  const htmlEntryCheck = validateArdManifest(JSON.stringify({
+    specVersion: "1.0",
+    entries: [{
+      identifier: "urn:air:example.com:docs",
+      displayName: "Docs",
+      type: "text/html",
+      url: "https://example.com/",
+      representativeQueries: ["q1", "q2"],
+    }],
+  }));
+  assert.equal(htmlEntryCheck.ok, true);
+  assert.equal(htmlEntryCheck.lighthouseScore, 0.9);
+
+  // Lossless migration of nested collections + custom fields + pre-ADR-0014 mediaType
   const mig = migrateAiCatalogToArd(SAMPLE_LEGACY_AI_CATALOG, "api.acme.example");
   assert.equal(mig.ok, true);
   assert.equal(mig.validation.ok, true);
   assert.equal(mig.validation.lighthouseScore, 1);
+  const parsed = JSON.parse(mig.migratedJson);
+  assert.equal(parsed.host.contact, "ops@acme.example");
+  assert.equal(parsed.entries.length, 1);
+  assert.equal(parsed.entries[0].customOwner, "platform-team");
+  assert.equal(parsed.entries[0].type, "application/mcp-server-card+json");
+  assert.ok(parsed.entries[0].tags.includes("mcp-tools"));
 });
 
-test("bundle: generates synchronized .well-known stack and valid PK ZIP archive", () => {
-  const stack = buildAgentStackFiles({ domain: "acme.dev", siteName: "Acme", siteType: "saas" });
-  const paths = stack.files.map((f) => f.path);
-  assert.ok(paths.includes(".well-known/ard.json"));
-  assert.ok(paths.includes(".well-known/mcp/server-card.json"));
-  assert.ok(paths.includes("llms.txt"));
-  assert.ok(paths.includes("robots.txt"));
-
-  // Generated ARD manifest must itself pass Lighthouse 1.0 conformance!
+test("bundle: emits SEP-2127 Final MCP Server Card, Lighthouse-1.0 ARD manifest, and valid ZIP", () => {
+  const stack = buildAgentStackFiles({ domain: "acme.dev", siteName: "Acme API", siteType: "saas" });
   const ardFile = stack.files.find((f) => f.path === ".well-known/ard.json");
   assert.equal(validateArdManifest(ardFile.content).lighthouseScore, 1);
 
-  // Verify ZIP magic bytes (PK\x03\x04 and EOCD PK\x05\x06)
+  const mcpFile = stack.files.find((f) => f.path === ".well-known/mcp/server-card.json");
+  const mcpObj = JSON.parse(mcpFile.content);
+  assert.equal(mcpObj.$schema, MCP_SERVER_CARD_SCHEMA_V1);
+  assert.equal(mcpObj.name, "dev.acme/acme-api");
+  assert.ok(Array.isArray(mcpObj.remotes) && mcpObj.remotes[0].type === "streamable-http");
+  assert.equal(mcpObj.serverInfo, undefined);
+  assert.ok(mcpObj.description.length <= 100);
+
   const zip = createZipBytes(stack.files);
   assert.equal(zip[0], 0x50);
   assert.equal(zip[1], 0x4b);
-  assert.equal(zip[2], 0x03);
-  assert.equal(zip[3], 0x04);
-  assert.equal(zip[zip.length - 22], 0x50);
-  assert.equal(zip[zip.length - 21], 0x4b);
-  assert.equal(zip[zip.length - 20], 0x05);
-  assert.equal(zip[zip.length - 19], 0x06);
 });

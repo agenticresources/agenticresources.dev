@@ -1,10 +1,21 @@
 /**
  * All-in-One Agent-Ready Stack Bundle Builder + Zero-Dependency Pure-JS ZIP Writer (Store mode).
- * Generates a synchronized set of /.well-known/ manifests, robots.txt, llms.txt, and host headers.
+ * Generates SEP-2127 Final (2026-10-06) MCP Server Cards, Lighthouse-1.0 ARD v0.91 manifests,
+ * A2A v1.0 Agent Cards, llms.txt, robots.txt, and valid host header configs.
  */
 
 import { generateRobotsTxt } from "./robots.js";
 import { isValidHttpsUrl, normalizeDomain } from "./security.js";
+
+export const MCP_SERVER_CARD_SCHEMA_V1 = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json";
+
+function reverseDns(domain) {
+  return domain.split(".").reverse().join(".");
+}
+
+function slugify(str) {
+  return String(str || "server").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "server";
+}
 
 export function buildAgentStackFiles({
   domain = "example.com",
@@ -18,21 +29,24 @@ export function buildAgentStackFiles({
   const dom = normalizeDomain(domain) || "example.com";
   const name = String(siteName || dom).trim().slice(0, 100);
   const desc = String(description || "Agent-ready site.").trim().slice(0, 300);
+  const desc100 = desc.length > 100 ? desc.slice(0, 97).trimEnd() + "..." : desc;
   const validMcp = mcpUrl && isValidHttpsUrl(mcpUrl) ? mcpUrl : `https://${dom}/mcp`;
   const hasMcp = Boolean(mcpUrl && isValidHttpsUrl(mcpUrl)) || siteType === "saas";
   const today = new Date().toISOString().slice(0, 10);
+  const cardName = `${reverseDns(dom)}/${slugify(name)}`.slice(0, 200);
 
+  // Every entry uses Lighthouse-1.0 standard or application/* media types (zero 0.9 warnings)
   const ardEntries = [
     {
       "@context": "https://agenticresourcediscovery.org/context/v1",
-      identifier: `urn:air:${dom}:docs:llms-txt`,
-      displayName: `${name} LLM Documentation Index`,
-      type: "text/markdown",
-      url: `https://${dom}/llms.txt`,
+      identifier: `urn:air:${dom}:agent-card`,
+      displayName: `${name} A2A Agent Card`,
+      type: "application/a2a-agent-card+json",
+      url: `https://${dom}/.well-known/agent-card.json`,
       description: desc,
       representativeQueries: [
-        `What does ${name} offer?`,
-        `Where is the ${name} documentation for AI agents?`,
+        `What capabilities does ${name} expose to AI agents?`,
+        `Connect to the ${name} agent endpoint`,
       ],
       updatedAt: `${today}T00:00:00Z`,
     },
@@ -41,11 +55,11 @@ export function buildAgentStackFiles({
   if (hasMcp) {
     ardEntries.push({
       "@context": "https://agenticresourcediscovery.org/context/v1",
-      identifier: `urn:air:${dom}:mcp:server`,
+      identifier: `urn:air:${dom}:mcp-server`,
       displayName: `${name} MCP Server`,
       type: "application/mcp-server-card+json",
       url: `https://${dom}/.well-known/mcp/server-card.json`,
-      description: `Model Context Protocol server for ${name}.`,
+      description: `Streamable HTTP Model Context Protocol server for ${name}.`,
       representativeQueries: [
         `Connect to ${name} over MCP`,
         `What MCP tools does ${name} expose?`,
@@ -55,7 +69,7 @@ export function buildAgentStackFiles({
   }
 
   const ardJson = JSON.stringify({
-    specVersion: "0.91",
+    specVersion: "1.0",
     host: {
       displayName: name,
       identifier: `did:web:${dom}`,
@@ -64,12 +78,21 @@ export function buildAgentStackFiles({
     entries: ardEntries,
   }, null, 2) + "\n";
 
+  // SEP-2127 Final (2026-10-06) MCP Server Card shape
   const mcpCardJson = JSON.stringify({
-    $schema: "https://modelcontextprotocol.io/schemas/server-card/v1.json",
-    serverInfo: { name: dom, title: `${name} MCP`, version: "1.0.0" },
-    transport: { type: "streamable-http", endpoint: validMcp },
-    capabilities: { tools: {}, resources: {} },
-    documentationUrl: `https://${dom}/`,
+    $schema: MCP_SERVER_CARD_SCHEMA_V1,
+    name: cardName,
+    title: name,
+    version: "1.0.0",
+    description: desc100,
+    websiteUrl: `https://${dom}/`,
+    remotes: [
+      {
+        type: "streamable-http",
+        url: validMcp,
+        supportedProtocolVersions: ["2026-07-28", "2025-11-25"],
+      },
+    ],
   }, null, 2) + "\n";
 
   const agentCardJson = JSON.stringify({
@@ -99,7 +122,7 @@ export function buildAgentStackFiles({
     "",
     "## Agent Discovery & Endpoints",
     `- [ARD Manifest](https://${dom}/.well-known/ard.json): Machine-readable Agentic Resource Discovery v0.91 catalog`,
-    ...(hasMcp ? [`- [MCP Server Card](https://${dom}/.well-known/mcp/server-card.json): Model Context Protocol endpoint (${validMcp})`] : []),
+    ...(hasMcp ? [`- [MCP Server Card](https://${dom}/.well-known/mcp/server-card.json): SEP-2127 Model Context Protocol card (${validMcp})`] : []),
     `- [A2A Agent Card](https://${dom}/.well-known/agent-card.json): Agent2Agent v1.0 descriptor`,
     `- [Robots & AI Crawler Policy](https://${dom}/robots.txt): Crawler permissions and Content-Signal`,
     "",
@@ -119,16 +142,30 @@ export function buildAgentStackFiles({
     ? {
         path: "vercel.json",
         content: JSON.stringify({
-          headers: [
-            { source: "/.well-known/ard.json", headers: [{ key: "Content-Type", value: "application/ard+json; charset=utf-8" }, { key: "Access-Control-Allow-Origin", value: "*" }] },
-            { source: "/.well-known/ai-catalog.json", headers: [{ key: "Content-Type", value: "application/ai-catalog+json; charset=utf-8" }, { key: "Access-Control-Allow-Origin", value: "*" }] },
-            { source: "/llms.txt", headers: [{ key: "Content-Type", value: "text/markdown; charset=utf-8" }] },
+          routes: [
+            {
+              src: "^/\\.well-known/ard\\.json$",
+              headers: { "Content-Type": "application/ard+json; charset=utf-8", "Access-Control-Allow-Origin": "*" },
+              continue: true,
+            },
+            {
+              src: "^/\\.well-known/mcp/server-card\\.json$",
+              headers: { "Content-Type": "application/mcp-server-card+json; charset=utf-8", "Access-Control-Allow-Origin": "*" },
+              continue: true,
+            },
+            {
+              src: "^/llms\\.txt$",
+              headers: { "Content-Type": "text/markdown; charset=utf-8" },
+              continue: true,
+            },
+            { handle: "filesystem" },
+            { src: "^/(?:\\.well-known/.*|llms\\.txt|robots\\.txt|sitemap\\.xml)$", status: 404 },
           ],
         }, null, 2) + "\n",
       }
     : {
         path: "_headers",
-        content: `/*\n  Link: </.well-known/ard.json>; rel="ard"\n\n/.well-known/ard.json\n  Content-Type: application/ard+json; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/.well-known/ai-catalog.json\n  Content-Type: application/ai-catalog+json; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/llms.txt\n  Content-Type: text/markdown; charset=utf-8\n`,
+        content: `/*\n  Link: </.well-known/ard.json>; rel="ard"\n\n/.well-known/ard.json\n  Content-Type: application/ard+json; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/.well-known/ai-catalog.json\n  Content-Type: application/ai-catalog+json; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/.well-known/mcp/server-card.json\n  Content-Type: application/mcp-server-card+json; charset=utf-8\n  Access-Control-Allow-Origin: *\n\n/llms.txt\n  Content-Type: text/markdown; charset=utf-8\n`,
       };
 
   const files = [
@@ -174,10 +211,10 @@ export function createZipBytes(files) {
 
     const local = new Uint8Array(30 + nameBytes.length);
     const lv = new DataView(local.buffer);
-    lv.setUint32(0, 0x04034b50, true); // Local file header signature
-    lv.setUint16(4, 20, true);         // Version needed
-    lv.setUint16(6, 0x0800, true);     // UTF-8 flag
-    lv.setUint16(8, 0, true);          // Method 0 (store)
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
     lv.setUint32(14, crc, true);
     lv.setUint32(18, dataBytes.length, true);
     lv.setUint32(22, dataBytes.length, true);
@@ -188,7 +225,7 @@ export function createZipBytes(files) {
 
     const central = new Uint8Array(46 + nameBytes.length);
     const cv = new DataView(central.buffer);
-    cv.setUint32(0, 0x02014b50, true); // Central directory signature
+    cv.setUint32(0, 0x02014b50, true);
     cv.setUint16(4, 20, true);
     cv.setUint16(6, 20, true);
     cv.setUint16(8, 0x0800, true);
