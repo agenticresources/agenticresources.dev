@@ -52,3 +52,65 @@ test("build artifacts: all 6 pages, 404, manifests, zero innerHTML, zero Web3For
   assert.match(llms, /^#\s+/m);
   assert.match(llms, /\[[^\]]+\]\(https:\/\/[^)]+\)/);
 });
+
+test("Task 5 RED->GREEN: zero inline styles, og:image/twitter/meta lengths, clean 404, a11y live regions, self-ARD tools.json, copy fixes", () => {
+  const htmlFiles = [
+    "index.html",
+    "lighthouse-agentic-browsing/index.html",
+    "robots-ai/index.html",
+    "mcp-oauth/index.html",
+    "agents-md/index.html",
+    "ard/index.html",
+    "404.html",
+  ];
+
+  // #24 og.png exists and is valid PNG
+  const ogPath = path.join(DIST, "assets/og.png");
+  assert.ok(fs.existsSync(ogPath), "Missing dist/assets/og.png");
+  const ogBytes = fs.readFileSync(ogPath);
+  assert.equal(ogBytes[0], 0x89);
+  assert.equal(ogBytes[1], 0x50);
+
+  for (const rel of htmlFiles) {
+    const html = fs.readFileSync(path.join(DIST, rel), "utf8");
+    // #25 ZERO inline style="..." attributes (strict CSP style-src 'self')
+    assert.equal(/\sstyle="/i.test(html), false, `Inline style attribute found in ${rel}`);
+    // #26 <noscript> fallback present
+    assert.ok(html.includes("<noscript>"), `Missing <noscript> in ${rel}`);
+    // #24 title <= 60 chars, description <= 155 chars, og:image + twitter:card
+    const tm = html.match(/<title>([^<]+)<\/title>/);
+    assert.ok(tm && tm[1].length <= 60, `Title too long in ${rel}: ${tm ? tm[1].length : 0}`);
+    const dm = html.match(/<meta name="description" content="([^"]+)"/);
+    assert.ok(dm && dm[1].length <= 155, `Description too long in ${rel}: ${dm ? dm[1].length : 0}`);
+    assert.ok(html.includes('property="og:image"'), `Missing og:image in ${rel}`);
+    assert.ok(html.includes('name="twitter:card"'), `Missing twitter:card in ${rel}`);
+  }
+
+  // #23 404.html must NOT have canonical or SoftwareApplication JSON-LD, and MUST have noindex
+  const html404 = fs.readFileSync(path.join(DIST, "404.html"), "utf8");
+  assert.equal(html404.includes('rel="canonical"'), false, "404.html must not have canonical");
+  assert.equal(html404.includes("SoftwareApplication"), false, "404.html must not carry SoftwareApplication JSON-LD");
+  assert.ok(html404.includes('name="robots" content="noindex"'), "404.html must have noindex");
+
+  // #21 Home hero mentions Six tools (not Five)
+  const home = fs.readFileSync(path.join(DIST, "index.html"), "utf8");
+  assert.equal(/Five deterministic/i.test(home), false);
+  assert.ok(/Six deterministic/i.test(home));
+
+  // #26 Live regions on tool outputs
+  const lh = fs.readFileSync(path.join(DIST, "lighthouse-agentic-browsing/index.html"), "utf8");
+  assert.ok(lh.includes('aria-live="polite"'));
+
+  // #28 Robots page Content-Signal label says robots.txt directive, not header directive
+  const rb = fs.readFileSync(path.join(DIST, "robots-ai/index.html"), "utf8");
+  assert.equal(/Content-Signal<\/code> header directive/i.test(rb), false);
+
+  // #17 Self ARD manifest lists agenticresources.dev tools (/tools.json) AND scores literal 1.0 in Lighthouse!
+  assert.ok(fs.existsSync(path.join(DIST, "tools.json")), "Missing dist/tools.json");
+  const selfArd = fs.readFileSync(path.join(DIST, ".well-known/ard.json"), "utf8");
+  const ardObj = JSON.parse(selfArd);
+  assert.ok(ardObj.entries.some((e) => e.url === "https://agenticresources.dev/tools.json"));
+  const v = validateArdManifest(selfArd);
+  assert.equal(v.ok, true);
+  assert.equal(v.lighthouseScore, 1);
+});

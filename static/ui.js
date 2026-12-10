@@ -87,8 +87,12 @@ function initBundleBuilder() {
   const descIn = document.getElementById("b-desc");
   const typeIn = document.getElementById("b-type");
   const mcpIn = document.getElementById("b-mcp");
+  const incMcpIn = document.getElementById("b-inc-mcp");
+  const incA2aIn = document.getElementById("b-inc-a2a");
+  const incLlmsIn = document.getElementById("b-inc-llms-ard");
   const hostIn = document.getElementById("b-host");
   const trainIn = document.getElementById("b-train");
+  const errEl = document.getElementById("b-error");
   const tabsEl = document.getElementById("b-tabs");
   const preEl = document.getElementById("b-preview");
   const dlBtn = document.getElementById("b-download");
@@ -96,6 +100,18 @@ function initBundleBuilder() {
 
   let activeIdx = 0;
   let currentBundle = null;
+  let mcpUserEdited = false;
+
+  mcpIn.addEventListener("input", () => { mcpUserEdited = mcpIn.value.trim().length > 0; });
+  domIn.addEventListener("input", () => {
+    if (!mcpUserEdited) {
+      const cleaned = domIn.value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/[/?#].*$/, "");
+      mcpIn.value = cleaned ? `https://${cleaned}/mcp` : "";
+    }
+  });
+  typeIn.addEventListener("change", () => {
+    incMcpIn.checked = typeIn.value === "saas";
+  });
 
   function render() {
     currentBundle = buildAgentStackFiles({
@@ -104,11 +120,24 @@ function initBundleBuilder() {
       description: descIn.value,
       siteType: typeIn.value,
       mcpUrl: mcpIn.value,
+      includeMcp: incMcpIn.checked,
+      includeA2a: incA2aIn.checked,
+      includeLlmsInArd: incLlmsIn.checked,
       hostPlatform: hostIn.value,
       allowTraining: trainIn.checked,
     });
-    if (activeIdx >= currentBundle.files.length) activeIdx = 0;
+    clear(errEl);
     clear(tabsEl);
+    if (!currentBundle.ok) {
+      errEl.appendChild(findingCard("error", currentBundle.code, "domain", currentBundle.message));
+      preEl.textContent = "";
+      dlBtn.disabled = true;
+      copyBtn.disabled = true;
+      return;
+    }
+    dlBtn.disabled = false;
+    copyBtn.disabled = false;
+    if (activeIdx >= currentBundle.files.length) activeIdx = 0;
     currentBundle.files.forEach((f, idx) => {
       const btn = el("button", {
         type: "button",
@@ -121,17 +150,17 @@ function initBundleBuilder() {
     preEl.textContent = currentBundle.files[activeIdx].content;
   }
 
-  [domIn, nameIn, descIn, typeIn, mcpIn, hostIn, trainIn].forEach((n) => {
+  [domIn, nameIn, descIn, typeIn, mcpIn, incMcpIn, incA2aIn, incLlmsIn, hostIn, trainIn].forEach((n) => {
     n.addEventListener("input", render);
     n.addEventListener("change", render);
   });
 
   copyBtn.addEventListener("click", () => {
-    if (currentBundle) copyText(currentBundle.files[activeIdx].content, copyBtn);
+    if (currentBundle && currentBundle.ok) copyText(currentBundle.files[activeIdx].content, copyBtn);
   });
 
   dlBtn.addEventListener("click", () => {
-    if (!currentBundle) return;
+    if (!currentBundle || !currentBundle.ok) return;
     const zipBytes = createZipBytes(currentBundle.files);
     const blob = new Blob([zipBytes], { type: "application/zip" });
     const url = URL.createObjectURL(blob);
@@ -448,6 +477,9 @@ function initArdTool() {
       migChanges.appendChild(findingCard("ok", "ALREADY_UP_TO_DATE", "ard.json", "No legacy ai-catalog.json changes needed."));
     } else {
       migChanges.appendChild(findingCard("ok", "MIGRATED_TO_ARD_V091", `${res.changes.length} updates`, res.changes.join(" · ")));
+    }
+    for (const mw of res.warnings || []) {
+      migChanges.appendChild(findingCard("warn", "MIGRATION_SKIPPED_ITEM", "entries", mw));
     }
   }
 

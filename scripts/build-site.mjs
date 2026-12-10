@@ -2,6 +2,7 @@
 /**
  * Deterministic static site builder for agenticresources.dev.
  * Outputs dist/ ready for Cloudflare Workers Assets.
+ * Enforces zero inline style="" attributes under strict CSP style-src 'self'.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -10,6 +11,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
 const BASE = "https://agenticresources.dev";
+const OG_IMAGE = `${BASE}/assets/og.png`;
 const CF_RUM_TOKEN = "3c318f6b9bed451986597cd7ab741ce5";
 
 const NAV_ITEMS = [
@@ -31,28 +33,40 @@ function writeOut(relPath, content) {
   fs.writeFileSync(full, content, "utf8");
 }
 
+function copyOut(srcRel, dstRel) {
+  const full = path.join(DIST, dstRel);
+  ensureDir(path.dirname(full));
+  fs.copyFileSync(path.join(ROOT, srcRel), full);
+}
+
 function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function layout({ route, title, description, eyebrow, heading, lede, bodyHtml, specLink, specLabel }) {
+function layout({ route, title, description, eyebrow, heading, lede, bodyHtml, specLink, specLabel, isErrorPage = false }) {
   const canonical = `${BASE}${route}`;
   const navHtml = NAV_ITEMS.map((item) => {
     const cur = item.href === route ? ' aria-current="page"' : "";
     return `<a href="${item.href}"${cur}>${esc(item.label)}</a>`;
   }).join("");
 
-  const jsonLd = JSON.stringify({
-    "@context": "https://schema.org",
-    "@type": "SoftwareApplication",
-    name: title,
-    applicationCategory: "DeveloperApplication",
-    operatingSystem: "Web Browser",
-    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-    url: canonical,
-    description,
-    publisher: { "@type": "Organization", name: "Belgravia Labs", url: "https://agenticweb.wiki/" },
-  });
+  const jsonLdTag = isErrorPage
+    ? ""
+    : `<script type="application/ld+json">${JSON.stringify({
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        name: title,
+        applicationCategory: "DeveloperApplication",
+        operatingSystem: "Web Browser",
+        offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+        url: canonical,
+        description,
+        publisher: { "@type": "Organization", name: "Belgravia Labs", url: "https://agenticweb.wiki/" },
+      })}</script>`;
+
+  const canonicalOrNoindex = isErrorPage
+    ? '<meta name="robots" content="noindex">'
+    : `<link rel="canonical" href="${esc(canonical)}">`;
 
   const authorityHtml = specLink
     ? `<div class="authority-box">
@@ -60,7 +74,7 @@ function layout({ route, title, description, eyebrow, heading, lede, bodyHtml, s
           <strong>Spec Authority &amp; Agent MCP</strong>
           <p class="small">Need the full primary-source specification, adoption analytics, or automated CLI/IDE validation?</p>
         </div>
-        <div class="toolbar" style="margin:0">
+        <div class="toolbar m-0">
           <a class="btn sm" href="${esc(specLink)}">${esc(specLabel || "Read Spec on agenticweb.wiki")}</a>
           <a class="btn sm primary" href="https://agenticweb.wiki/connect/">Connect agenticweb.wiki/mcp</a>
         </div>
@@ -74,17 +88,22 @@ function layout({ route, title, description, eyebrow, heading, lede, bodyHtml, s
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(description)}">
-<link rel="canonical" href="${esc(canonical)}">
+${canonicalOrNoindex}
 <link rel="ard" href="${BASE}/.well-known/ard.json">
 <meta property="og:type" content="website">
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">
-<meta property="og:url" content="${esc(canonical)}">
+<meta property="og:url" content="${esc(isErrorPage ? BASE + "/" : canonical)}">
 <meta property="og:site_name" content="Agentic Resources">
+<meta property="og:image" content="${OG_IMAGE}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${esc(title)}">
+<meta name="twitter:description" content="${esc(description)}">
+<meta name="twitter:image" content="${OG_IMAGE}">
 <meta name="theme-color" content="#0c0c0b">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c0c0b'/%3E%3Ccircle cx='16' cy='16' r='4.5' fill='%23f9f5ef'/%3E%3Ccircle cx='16' cy='16' r='10.5' fill='none' stroke='%23f9f5ef' stroke-width='1.5' stroke-dasharray='2.6 2.6'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/assets/style.css">
-<script type="application/ld+json">${jsonLd}</script>
+${jsonLdTag}
 </head>
 <body>
 <header class="top">
@@ -104,6 +123,7 @@ function layout({ route, title, description, eyebrow, heading, lede, bodyHtml, s
         <span class="pill">Zero SSRF · Deterministic Rules</span>
         <a class="pill" href="https://agenticweb.wiki/">Encyclopedia &amp; Analytics → agenticweb.wiki</a>
       </div>
+      <noscript><div class="noscript-banner">JavaScript is disabled. These tools run 100% locally in your browser without server uploads — enable JavaScript to run interactive validators and generators, or use <a href="https://agenticweb.wiki/connect/">agenticweb.wiki/mcp</a> from your terminal.</div></noscript>
     </div>
   </section>
   <div class="wrap">
@@ -119,6 +139,7 @@ function layout({ route, title, description, eyebrow, heading, lede, bodyHtml, s
     </div>
     <nav aria-label="Footer">
       <a href="/.well-known/ard.json">ard.json</a>
+      <a href="/tools.json">tools.json</a>
       <a href="/llms.txt">llms.txt</a>
       <a href="/robots.txt">robots.txt</a>
       <a href="https://agenticweb.wiki/">agenticweb.wiki</a>
@@ -133,7 +154,7 @@ function layout({ route, title, description, eyebrow, heading, lede, bodyHtml, s
 `;
 }
 
-// --- Page Bodies ---
+// --- Page Bodies (Zero inline style="" attributes!) ---
 const HOME_BODY = `
 <section class="section">
   <h2>Problem-Solving Tools</h2>
@@ -150,7 +171,7 @@ const HOME_BODY = `
       <div>
         <div class="meta">RFC 9309 + Content-Signal</div>
         <h3>AI Bot robots.txt Simulator &amp; Builder</h3>
-        <p>Resolve exact longest-match rules across 20 AI bots (Training vs Search vs Live Fetch) and detect silent Cloudflare blocks.</p>
+        <p>Resolve exact RFC 9309 rules across 24 AI bots (Training vs Search vs Live Fetch) and detect silent Cloudflare blocks.</p>
       </div>
       <span class="pill">Open Simulator →</span>
     </a>
@@ -158,7 +179,7 @@ const HOME_BODY = `
       <div>
         <div class="meta">OAuth 2.1 · RFC 9728 · SEP-991</div>
         <h3>MCP OAuth &amp; CIMD Debugger</h3>
-        <p>Pre-flight check <code>oauth-protected-resource</code>, <code>WWW-Authenticate</code>, RFC 8414, and CIMD metadata before agents fail auth.</p>
+        <p>Pre-flight check <code>oauth-protected-resource</code>, <code>WWW-Authenticate</code> (401 &amp; 403 step-up), RFC 8414, and CIMD metadata.</p>
       </div>
       <span class="pill">Open Debugger →</span>
     </a>
@@ -174,7 +195,7 @@ const HOME_BODY = `
       <div>
         <div class="meta">ARD v0.91 + IETF DAWN</div>
         <h3>ARD Validator &amp; ai-catalog.json Migrator</h3>
-        <p>Validate ARD v0.91 conformance locally and 1-click upgrade legacy <code>ai-catalog.json</code> files to <code>ard.json</code>.</p>
+        <p>Validate ARD v0.91 conformance locally with Chrome Lighthouse parity and 1-click migrate legacy <code>ai-catalog.json</code> files.</p>
       </div>
       <span class="pill">Open Migrator →</span>
     </a>
@@ -191,8 +212,8 @@ const HOME_BODY = `
 
 <section class="section" id="tool-bundle">
   <h2>All-in-One <code>.well-known/</code> Stack ZIP Builder</h2>
-  <p class="small">Fill in 5 fields once to generate a synchronized, Lighthouse-ready bundle (<code>ard.json</code>, <code>ai-catalog.json</code>, <code>mcp/server-card.json</code>, <code>agent-card.json</code>, <code>llms.txt</code>, <code>robots.txt</code>, and host headers). Built locally in your browser.</p>
-  <div class="grid-2" style="margin-top:16px">
+  <p class="small">Generate only the files your site actually runs (SEP-2127 MCP Server Card, A2A Agent Card, ARD manifest, <code>llms.txt</code>, <code>robots.txt</code>, and host headers). Built locally in your browser.</p>
+  <div class="grid-2 mt-16">
     <div class="card">
       <label class="field-label" for="b-domain">Domain</label>
       <input type="text" id="b-domain" value="example.com" placeholder="yourdomain.com">
@@ -221,14 +242,19 @@ const HOME_BODY = `
         </div>
       </div>
 
-      <label class="field-label" for="b-mcp">Optional MCP Endpoint URL</label>
-      <input type="url" id="b-mcp" value="https://example.com/mcp" placeholder="https://example.com/mcp">
+      <label class="field-label" for="b-mcp">MCP Endpoint URL (auto-follows Domain unless customized)</label>
+      <input type="url" id="b-mcp" value="https://example.com/mcp" placeholder="https://yourdomain.com/mcp">
 
       <div class="checkbox-row">
+        <label><input type="checkbox" id="b-inc-mcp" checked> Include SEP-2127 MCP Server Card</label>
+        <label><input type="checkbox" id="b-inc-a2a"> Include A2A v1.0 Agent Card</label>
+        <label><input type="checkbox" id="b-inc-llms-ard"> List llms.txt inside ard.json (note: text/markdown scores 0.9 in Lighthouse)</label>
         <label><input type="checkbox" id="b-train"> Allow AI model training crawlers in robots.txt</label>
       </div>
 
-      <div class="toolbar" style="margin-top:14px">
+      <div id="b-error" role="status" aria-live="polite"></div>
+
+      <div class="toolbar mt-14">
         <button type="button" class="btn primary" id="b-download">Download Stack ZIP</button>
         <button type="button" class="btn" id="b-copy">Copy Active File</button>
       </div>
@@ -236,7 +262,7 @@ const HOME_BODY = `
 
     <div class="card">
       <div class="tabs" id="b-tabs"></div>
-      <pre class="code-out" id="b-preview"></pre>
+      <pre class="code-out" id="b-preview" aria-live="polite"></pre>
     </div>
   </div>
 </section>
@@ -245,8 +271,8 @@ const HOME_BODY = `
 const LIGHTHOUSE_BODY = `
 <section class="section" id="tool-lighthouse">
   <h2>1. Drop Your Lighthouse / PageSpeed JSON Report</h2>
-  <p class="small">Everything parses locally in your browser (supports Chrome DevTools Lighthouse JSON and PageSpeed Insights API JSON up to 8 MB).</p>
-  <div class="grid-2" style="margin-top:16px">
+  <p class="small">Everything parses locally in your browser (supports Chrome DevTools Lighthouse 13.7 JSON and PageSpeed Insights API JSON up to 8 MB).</p>
+  <div class="grid-2 mt-16">
     <div class="card">
       <div class="dropzone" id="lh-drop">
         <span class="small">Drag &amp; drop a Lighthouse <code>.json</code> report here, or choose a file:</span>
@@ -262,7 +288,7 @@ const LIGHTHOUSE_BODY = `
     </div>
     <div class="card">
       <h3>Agentic Browsing Diagnosis (7 Audits)</h3>
-      <div id="lh-output"></div>
+      <div id="lh-output" role="status" aria-live="polite"></div>
     </div>
   </div>
 </section>
@@ -270,7 +296,7 @@ const LIGHTHOUSE_BODY = `
 <section class="section">
   <h2>2. Fix <code>ai-catalog.json schema is invalid</code> (SPA Soft-404 Recipes)</h2>
   <p class="small">Most failures happen because single-page apps return <code>HTTP 200 text/html</code> (<code>index.html</code>) for missing <code>/.well-known/ard.json</code> or <code>/llms.txt</code> paths. Pick your host for exact config:</p>
-  <div class="grid-2" style="margin-top:14px">
+  <div class="grid-2 mt-14">
     <div class="card">
       <label class="field-label" for="lh-host">Select Host / Framework</label>
       <select id="lh-host">
@@ -281,8 +307,8 @@ const LIGHTHOUSE_BODY = `
         <option value="nginx">Nginx</option>
         <option value="wordpress">WordPress / Apache (.htaccess)</option>
       </select>
-      <h3 id="lh-recipe-title" style="margin-top:16px"></h3>
-      <p id="lh-recipe-summary" class="small" style="margin-bottom:14px"></p>
+      <h3 id="lh-recipe-title" class="mt-16"></h3>
+      <p id="lh-recipe-summary" class="small mb-14"></p>
       <div class="toolbar">
         <button type="button" class="btn primary sm" id="lh-recipe-copy">Copy Config Snippet</button>
         <button type="button" class="btn sm" data-copy-target="lh-curl">Copy Live curl Test</button>
@@ -299,17 +325,17 @@ const LIGHTHOUSE_BODY = `
 
 const ROBOTS_BODY = `
 <section class="section" id="tool-robots">
-  <h2>1. Simulate Effective Rules Across 20 AI Bots (RFC 9309)</h2>
-  <p class="small">Evaluates exact RFC 9309 longest-matching user-agent group + longest path match (<code>Allow</code> wins ties) and flags hidden Cloudflare Managed blocks.</p>
-  <div class="grid-2" style="margin-top:16px">
+  <h2>1. Simulate Effective Rules Across 24 AI Bots (RFC 9309)</h2>
+  <p class="small">Evaluates exact RFC 9309 case-insensitive product tokens, percent-decoded paths (or pasted full URLs), hidden Cloudflare Managed blocks, and fetchers that may ignore <code>robots.txt</code>.</p>
+  <div class="grid-2 mt-16">
     <div class="card">
       <div class="toolbar">
         <button type="button" class="btn primary" id="rb-run">Simulate Rules</button>
         <button type="button" class="btn" id="rb-sample">Load Cloudflare Trap Sample</button>
         <button type="button" class="btn" id="rb-use-gen">Test Generated Below</button>
       </div>
-      <label class="field-label" for="rb-path">Test URL Path</label>
-      <input type="text" id="rb-path" value="/" placeholder="/docs/getting-started">
+      <label class="field-label" for="rb-path">Test URL or Path</label>
+      <input type="text" id="rb-path" value="/" placeholder="/docs/getting-started or https://example.com/docs">
       <label class="field-label" for="rb-input">robots.txt Content</label>
       <textarea id="rb-input" spellcheck="false"></textarea>
       <label class="field-label">Fetch Your Live robots.txt Locally</label>
@@ -318,22 +344,22 @@ const ROBOTS_BODY = `
     </div>
     <div class="card">
       <h3>Effective Bot Resolution</h3>
-      <div id="rb-output"></div>
+      <div id="rb-output" role="status" aria-live="polite"></div>
     </div>
   </div>
 </section>
 
 <section class="section">
   <h2>2. Generate Clean AI-Bot <code>robots.txt</code> + <code>Content-Signal</code> + <code>Agentmap:</code></h2>
-  <div class="grid-2" style="margin-top:14px">
+  <div class="grid-2 mt-14">
     <div class="card">
       <label class="field-label" for="rb-gen-domain">Your Domain</label>
       <input type="text" id="rb-gen-domain" value="example.com">
       <div class="checkbox-row">
-        <label><input type="checkbox" id="rb-gen-search" checked> Allow AI Search &amp; Citations (OAI-SearchBot, PerplexityBot, Claude-SearchBot)</label>
-        <label><input type="checkbox" id="rb-gen-live" checked> Allow Live User Fetchers (ChatGPT-User, Claude-User, Perplexity-User)</label>
+        <label><input type="checkbox" id="rb-gen-search" checked> Allow AI Search &amp; Citations (OAI-SearchBot, PerplexityBot, Claude-SearchBot, Meta-WebIndexer)</label>
+        <label><input type="checkbox" id="rb-gen-live" checked> Allow Live User Fetchers (ChatGPT-User, Claude-User, Claude-Agent, Perplexity-User, Meta-ExternalFetcher)</label>
         <label><input type="checkbox" id="rb-gen-train"> Allow Model Training Crawlers (GPTBot, ClaudeBot, CCBot, Bytespider)</label>
-        <label><input type="checkbox" id="rb-gen-signal" checked> Include Cloudflare <code>Content-Signal</code> header directive</label>
+        <label><input type="checkbox" id="rb-gen-signal" checked> Include Cloudflare <code>Content-Signal</code> directive in robots.txt</label>
         <label><input type="checkbox" id="rb-gen-agentmap" checked> Include ARD <code>Agentmap:</code> (Lighthouse 13.7+ compatible)</label>
       </div>
       <button type="button" class="btn primary sm" id="rb-gen-copy">Copy Generated robots.txt</button>
@@ -348,8 +374,8 @@ const ROBOTS_BODY = `
 const MCP_OAUTH_BODY = `
 <section class="section" id="tool-mcp-oauth">
   <h2>1. Validate MCP OAuth 2.1 / RFC 9728 / CIMD Metadata</h2>
-  <p class="small">Paste your <code>/.well-known/oauth-protected-resource</code> (RFC 9728), <code>/.well-known/oauth-authorization-server</code> (RFC 8414), <code>WWW-Authenticate</code> 401 header, or SEP-991 CIMD client metadata JSON.</p>
-  <div class="grid-2" style="margin-top:16px">
+  <p class="small">Paste your <code>/.well-known/oauth-protected-resource</code> (RFC 9728), <code>/.well-known/oauth-authorization-server</code> (RFC 8414), 401/403 <code>WWW-Authenticate</code> headers, or SEP-991 CIMD client metadata JSON.</p>
+  <div class="grid-2 mt-16">
     <div class="card">
       <div class="toolbar">
         <button type="button" class="btn primary" id="mo-run">Validate</button>
@@ -362,25 +388,25 @@ const MCP_OAUTH_BODY = `
         <option value="rfc9728">RFC 9728 Protected Resource Metadata</option>
         <option value="rfc8414">RFC 8414 Authorization Server Metadata</option>
         <option value="cimd">SEP-991 OAuth CIMD Client Metadata</option>
-        <option value="www-authenticate">401 WWW-Authenticate Header</option>
+        <option value="www-authenticate">401 / 403 WWW-Authenticate Header</option>
       </select>
       <label class="field-label" for="mo-input">Raw Metadata or Header</label>
       <textarea id="mo-input" spellcheck="false"></textarea>
       <label class="field-label">Inspect Your Live MCP Server 401 &amp; Discovery Locally</label>
       <div class="toolbar"><button type="button" class="btn sm" data-copy-target="mo-curl">Copy curl Command</button></div>
       <pre class="code-out" id="mo-curl">curl -sSI https://YOUR-MCP-HOST/mcp | grep -i '^www-authenticate:'
-curl -sS https://YOUR-MCP-HOST/.well-known/oauth-protected-resource</pre>
+curl -sS https://YOUR-MCP-HOST/.well-known/oauth-protected-resource/mcp</pre>
     </div>
     <div class="card">
       <h3>Pre-Flight Diagnosis</h3>
-      <div id="mo-output"></div>
+      <div id="mo-output" role="status" aria-live="polite"></div>
     </div>
   </div>
 </section>
 
 <section class="section">
-  <h2>2. Generate Compliant RFC 9728 + 401 Challenge</h2>
-  <div class="grid-2" style="margin-top:14px">
+  <h2>2. Generate Compliant RFC 9728 + 401 / 403 Challenges</h2>
+  <div class="grid-2 mt-14">
     <div class="card">
       <label class="field-label" for="mo-gen-domain">MCP Hostname</label>
       <input type="text" id="mo-gen-domain" value="mcp.example.com">
@@ -388,7 +414,7 @@ curl -sS https://YOUR-MCP-HOST/.well-known/oauth-protected-resource</pre>
       <input type="text" id="mo-gen-path" value="/mcp">
       <label class="field-label" for="mo-gen-issuer">OAuth Authorization Server Issuer</label>
       <input type="url" id="mo-gen-issuer" value="https://auth.example.com">
-      <div class="toolbar" style="margin-top:14px">
+      <div class="toolbar mt-14">
         <button type="button" class="btn primary sm" id="mo-copy-json">Copy RFC 9728 JSON</button>
       </div>
     </div>
@@ -407,8 +433,8 @@ curl -sS https://YOUR-MCP-HOST/.well-known/oauth-protected-resource</pre>
 const AGENTS_MD_BODY = `
 <section class="section" id="tool-agents-md">
   <h2>1. Audit Token Tax, Offloadable Rules &amp; Hidden Injection</h2>
-  <p class="small">Paste or drop <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.cursorrules</code>, or <code>SKILL.md</code>. Measures upfront per-turn context burn, flags formatting/lint rules better moved into deterministic hooks, and scans for Unicode smuggling, prompt injection, and <code>../</code> escapes.</p>
-  <div class="grid-2" style="margin-top:16px">
+  <p class="small">Paste or drop <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.cursorrules</code>, or <code>SKILL.md</code>. Measures Latin &amp; CJK per-turn token burn, flags rules better moved into hooks, and scans for Unicode smuggling, prompt injection, and <code>../</code> escapes.</p>
+  <div class="grid-2 mt-16">
     <div class="card">
       <div class="dropzone" id="am-drop">
         <span class="small">Drag &amp; drop a Markdown or rules file here:</span>
@@ -432,14 +458,14 @@ const AGENTS_MD_BODY = `
     </div>
     <div class="card">
       <h3>Context Budget &amp; Safety Report</h3>
-      <div id="am-output"></div>
+      <div id="am-output" role="status" aria-live="polite"></div>
     </div>
   </div>
 </section>
 
 <section class="section">
   <h2>2. Cross-Harness Converter</h2>
-  <div class="grid-2" style="margin-top:14px">
+  <div class="grid-2 mt-14">
     <div class="card">
       <label class="field-label" for="am-conv-target">Target Format</label>
       <select id="am-conv-target">
@@ -449,7 +475,7 @@ const AGENTS_MD_BODY = `
       </select>
       <label class="field-label" for="am-conv-name">Skill Slug (for SKILL.md)</label>
       <input type="text" id="am-conv-name" value="repo-workflow">
-      <div class="toolbar" style="margin-top:14px">
+      <div class="toolbar mt-14">
         <button type="button" class="btn primary sm" id="am-conv-copy">Copy Converted Output</button>
       </div>
     </div>
@@ -462,9 +488,9 @@ const AGENTS_MD_BODY = `
 
 const ARD_BODY = `
 <section class="section" id="tool-ard">
-  <h2>1. Validate ARD v0.91 + 1-Click Migrate Legacy <code>ai-catalog.json</code></h2>
-  <p class="small">Checks ARD v0.91 conformance rules mirrored in Chrome Lighthouse 13.7 (<code>ard-schema</code>) and upgrades legacy AI Catalog v0.2/v0.9 manifests (<code>id → identifier</code>, <code>host.name → displayName</code>, <code>urn:ai: → urn:air:</code>, deprecated media types, <code>representativeQueries</code>).</p>
-  <div class="grid-2" style="margin-top:16px">
+  <h2>1. Validate ARD v0.91 + Lossless Legacy <code>ai-catalog.json</code> Migrator</h2>
+  <p class="small">Aligned 1:1 with Chrome Lighthouse 13.7 (<code>ard-schema</code> + <code>ard-entry.schema.json</code>). Losslessly upgrades legacy AI Catalog manifests while preserving custom fields, flattening nested <code>collections</code>, and keeping existing queries.</p>
+  <div class="grid-2 mt-16">
     <div class="card">
       <div class="dropzone" id="ard-drop">
         <span class="small">Drop an <code>ard.json</code> or legacy <code>ai-catalog.json</code> file:</span>
@@ -481,24 +507,24 @@ const ARD_BODY = `
     </div>
     <div class="card">
       <h3>Conformance Result</h3>
-      <div id="ard-output"></div>
+      <div id="ard-output" role="status" aria-live="polite"></div>
     </div>
   </div>
 </section>
 
 <section class="section">
   <h2>2. Migrated ARD v0.91 Output &amp; Live Ecosystem Trackers</h2>
-  <div class="grid-2" style="margin-top:14px">
+  <div class="grid-2 mt-14">
     <div class="card">
       <label class="field-label" for="ard-mig-domain">Publisher Domain (for URN normalization)</label>
       <input type="text" id="ard-mig-domain" value="api.acme.example">
-      <div id="ard-mig-changes" style="margin-top:12px"></div>
-      <div class="toolbar" style="margin-top:12px">
+      <div id="ard-mig-changes" class="mt-12" role="status" aria-live="polite"></div>
+      <div class="toolbar mt-12">
         <button type="button" class="btn primary sm" id="ard-copy">Copy Migrated ard.json</button>
         <button type="button" class="btn sm" data-copy-target="ard-curl">Copy Live curl Test</button>
       </div>
       <pre class="code-out" id="ard-curl">curl -sSI https://YOUR-DOMAIN/.well-known/ard.json | grep -iE '^(HTTP/|content-type:|link:)'</pre>
-      <p class="small" style="margin-top:14px">Looking for live web-wide ARD publisher censuses? See <a href="https://neuronto.com/ard-publishers">Neuronto ARD Registry</a>, <a href="https://peskyhumans.ai/">Pesky Humans</a>, and <a href="https://agenticweb.wiki/protocols/ard/">agenticweb.wiki/protocols/ard/</a>.</p>
+      <p class="small mt-14">Looking for live web-wide ARD publisher censuses? See <a href="https://neuronto.com/ard-publishers">Neuronto ARD Registry</a>, <a href="https://peskyhumans.ai/">Pesky Humans</a>, and <a href="https://agenticweb.wiki/protocols/ard/">agenticweb.wiki/protocols/ard/</a>.</p>
     </div>
     <div class="card">
       <pre class="code-out" id="ard-mig-out"></pre>
@@ -507,15 +533,16 @@ const ARD_BODY = `
 </section>
 `;
 
+// All titles <= 60 chars, all descriptions <= 155 chars
 const PAGES = [
   {
     route: "/",
     outFile: "index.html",
-    title: "Agentic Resources — Browser-Local Developer Workbench for the Agentic Web",
-    description: "Free, 100% browser-local validators, debuggers, linters, and ZIP stack builders for Chrome Lighthouse Agentic Browsing, AI robots.txt, MCP OAuth (RFC 9728), AGENTS.md/SKILL.md, and ARD v0.91.",
+    title: "Agentic Resources — Agentic Web Developer Workbench",
+    description: "Browser-local debuggers, linters, and ZIP stack builders for Lighthouse 13.7, AI robots.txt, MCP OAuth, AGENTS.md, and ARD v0.91.",
     eyebrow: "Agentic Web Problem-Solving Workbench",
     heading: "Fix, lint, and generate agent-ready website files.",
-    lede: "Five deterministic, zero-upload developer tools for Chrome Lighthouse Agentic Browsing, AI crawler robots.txt, MCP OAuth 2.1, AGENTS.md/SKILL.md, and ARD v0.91 manifests.",
+    lede: "Six deterministic, zero-upload developer tools for Chrome Lighthouse Agentic Browsing, AI robots.txt, MCP OAuth 2.1, AGENTS.md/SKILL.md, ARD v0.91, and .well-known stack ZIP bundles.",
     bodyHtml: HOME_BODY,
     specLink: "https://agenticweb.wiki/",
     specLabel: "Browse 132+ Specs on agenticweb.wiki",
@@ -523,8 +550,8 @@ const PAGES = [
   {
     route: "/lighthouse-agentic-browsing/",
     outFile: "lighthouse-agentic-browsing/index.html",
-    title: "Chrome Lighthouse Agentic Browsing Debugger & ai-catalog.json Fixer — Agentic Resources",
-    description: "Drop a Chrome Lighthouse 13.7 / PageSpeed Insights JSON report to diagnose all 7 Agentic Browsing audits and fix 'ai-catalog.json schema is invalid' SPA soft-404 errors.",
+    title: "Lighthouse Agentic Browsing Debugger — Agentic Resources",
+    description: "Drop a Lighthouse 13.7 JSON report locally to diagnose all 7 Agentic Browsing audits and fix ai-catalog.json SPA soft-404 errors.",
     eyebrow: "Chrome Lighthouse 13.7 · PageSpeed Insights",
     heading: "Lighthouse Agentic Browsing Fixer & Soft-404 Recipes",
     lede: "Diagnose all 7 Agentic Browsing audits locally from your Lighthouse JSON and copy exact Cloudflare, Vercel, Next.js, Netlify, Nginx, or WordPress configs to kill 200 OK HTML soft-404s.",
@@ -535,8 +562,8 @@ const PAGES = [
   {
     route: "/robots-ai/",
     outFile: "robots-ai/index.html",
-    title: "AI Bot robots.txt Simulator, Content-Signal & Agentmap Builder — Agentic Resources",
-    description: "Simulate exact RFC 9309 longest-match rules for 20 AI bots (GPTBot, OAI-SearchBot, ClaudeBot, PerplexityBot), detect Cloudflare Managed blocks, and generate Content-Signal + Agentmap robots.txt.",
+    title: "AI robots.txt Simulator — Agentic Resources",
+    description: "Simulate exact RFC 9309 rules across 24 AI bots, spot Cloudflare Managed blocks, and generate Content-Signal + Agentmap robots.txt.",
     eyebrow: "RFC 9309 · Content-Signal · Agentmap",
     heading: "AI Crawler robots.txt Simulator & Policy Builder",
     lede: "Stop guessing which AI search vs training crawlers your robots.txt actually blocks. Simulate RFC 9309 precedence locally and catch silent Cloudflare overrides.",
@@ -547,11 +574,11 @@ const PAGES = [
   {
     route: "/mcp-oauth/",
     outFile: "mcp-oauth/index.html",
-    title: "MCP OAuth 2.1, RFC 9728 & CIMD Pre-Flight Debugger — Agentic Resources",
-    description: "Validate MCP server OAuth 2.1 Protected Resource Metadata (RFC 9728), RFC 8414, 401 WWW-Authenticate headers, and SEP-991 CIMD client documents locally in your browser.",
+    title: "MCP OAuth & RFC 9728 Debugger — Agentic Resources",
+    description: "Validate MCP OAuth 2.1 Protected Resource Metadata (RFC 9728), RFC 8414, 401/403 WWW-Authenticate headers, and SEP-991 CIMD locally.",
     eyebrow: "MCP OAuth 2.1 · RFC 9728 · SEP-991 CIMD",
     heading: "MCP OAuth & RFC 9728 Discovery Debugger",
-    lede: "Catch missing resource indicators, unsafe query-param bearer methods, missing PKCE S256, and DCR/CIMD spoofing traps before MCP clients reject your server.",
+    lede: "Catch missing resource indicators, unsafe query-param bearer methods, missing PKCE S256, 403 insufficient_scope step-up issues, and CIMD spoofing traps locally.",
     bodyHtml: MCP_OAUTH_BODY,
     specLink: "https://agenticweb.wiki/protocols/oauth-cimd/",
     specLabel: "OAuth CIMD & MCP Auth on agenticweb.wiki",
@@ -559,8 +586,8 @@ const PAGES = [
   {
     route: "/agents-md/",
     outFile: "agents-md/index.html",
-    title: "AGENTS.md, CLAUDE.md & SKILL.md Bloat Linter & Converter — Agentic Resources",
-    description: "Audit upfront token burn in AGENTS.md, CLAUDE.md, .cursorrules, and SKILL.md files, flag formatting rules better moved to hooks, detect hidden prompt injection, and convert formats.",
+    title: "AGENTS.md & SKILL.md Linter — Agentic Resources",
+    description: "Audit Latin & CJK token burn in AGENTS.md, CLAUDE.md, and SKILL.md, flag offloadable hook rules, detect prompt injection, and convert formats.",
     eyebrow: "Coding-Agent Harnesses · Context Hygiene",
     heading: "AGENTS.md & SKILL.md Bloat Linter & Converter",
     lede: "Keep root repo instructions lean, move deterministic style rules into hooks, scan for hidden Unicode/prompt-injection or ../ path escapes, and convert cleanly across harnesses.",
@@ -571,11 +598,11 @@ const PAGES = [
   {
     route: "/ard/",
     outFile: "ard/index.html",
-    title: "ARD v0.91 Validator & ai-catalog.json to ard.json Migrator — Agentic Resources",
-    description: "Validate /.well-known/ard.json manifests against ARD v0.91 and Chrome Lighthouse ard-schema rules, and 1-click migrate legacy ai-catalog.json files locally.",
+    title: "ARD v0.91 Validator & Migrator — Agentic Resources",
+    description: "Validate /.well-known/ard.json with Chrome Lighthouse 13.7 parity and losslessly migrate legacy ai-catalog.json files locally.",
     eyebrow: "ARD v0.91 · IETF DAWN · application/ard+json",
     heading: "ARD v0.91 Validator & ai-catalog.json Migrator",
-    lede: "Validate domain-anchored urn:air: identifiers, value-or-reference exclusivity, and representativeQueries locally—or 1-click upgrade legacy ai-catalog.json files.",
+    lede: "Validate domain-anchored urn:air: identifiers, media types, and representativeQueries with Lighthouse parity—or losslessly upgrade legacy ai-catalog.json files.",
     bodyHtml: ARD_BODY,
     specLink: "https://agenticweb.wiki/protocols/ard/",
     specLabel: "Full ARD Protocol Reference on agenticweb.wiki",
@@ -590,28 +617,48 @@ for (const p of PAGES) {
   writeOut(p.outFile, layout(p));
 }
 
-// Real 404 page (never soft-404 JSON manifests!)
+// Clean 404 page: noindex, no canonical, no SoftwareApplication JSON-LD
 writeOut("404.html", layout({
-  route: "/404.html",
+  route: "/404",
   title: "404 Not Found — Agentic Resources",
-  description: "Page not found on agenticresources.dev.",
+  description: "Page not found on agenticresources.dev. Missing .well-known paths return real HTTP 404.",
   eyebrow: "HTTP 404",
   heading: "Not Found",
   lede: "This route does not exist on agenticresources.dev. Missing /.well-known/* files intentionally return HTTP 404 so Chrome Lighthouse does not misread HTML as JSON.",
   bodyHtml: `<section class="section"><a class="btn primary" href="/">Back to Workbench →</a></section>`,
+  isErrorPage: true,
 }));
 
-// Copy static CSS, UI controller, and pure ESM engine modules into dist/assets/
+// Copy static CSS, UI controller, OG PNG, and pure ESM engine modules into dist/assets/
 writeOut("assets/style.css", fs.readFileSync(path.join(ROOT, "static/style.css"), "utf8"));
 writeOut("assets/ui.js", fs.readFileSync(path.join(ROOT, "static/ui.js"), "utf8"));
+copyOut("static/og.png", "assets/og.png");
 for (const f of fs.readdirSync(path.join(ROOT, "src/engine"))) {
   if (f.endsWith(".js")) {
     writeOut(`assets/engine/${f}`, fs.readFileSync(path.join(ROOT, "src/engine", f), "utf8"));
   }
 }
 
-// Machine-readable self-manifests (scores literal 1.0 in Chrome Lighthouse 13.7 ard-schema + passes IETF DAWN!)
 const TODAY = new Date().toISOString().slice(0, 10);
+
+// Machine-readable catalog of agenticresources.dev's own 6 browser-local tools (type: application/json -> Lighthouse 1.0!)
+const TOOLS_CATALOG = JSON.stringify({
+  name: "agenticresources.dev",
+  description: "Browser-local developer workbench for the Agentic Web.",
+  updatedAt: `${TODAY}T00:00:00Z`,
+  tools: PAGES.map((p) => ({
+    id: p.route === "/" ? "stack-builder" : p.route.replace(/^\/|\/$/g, ""),
+    title: p.title,
+    url: `${BASE}${p.route}`,
+    description: p.description,
+    execution: "browser-local",
+  })),
+  mcpCompanion: "https://agenticweb.wiki/mcp",
+}, null, 2) + "\n";
+
+writeOut("tools.json", TOOLS_CATALOG);
+
+// Self-hosted ARD manifest: lists BOTH agenticresources.dev's tools (/tools.json) AND agenticweb.wiki, scoring literal 1.0 in Lighthouse!
 const ARD_MANIFEST = JSON.stringify({
   specVersion: "1.0",
   host: {
@@ -620,6 +667,20 @@ const ARD_MANIFEST = JSON.stringify({
     documentationUrl: `${BASE}/`,
   },
   entries: [
+    {
+      "@context": "https://agenticresourcediscovery.org/context/v1",
+      identifier: "urn:air:agenticresources.dev:tools:catalog",
+      displayName: "Agentic Resources Browser-Local Workbench Catalog",
+      type: "application/json",
+      url: `${BASE}/tools.json`,
+      description: "Structured catalog of 6 browser-local tools on agenticresources.dev: Lighthouse 13.7 Agentic Browsing fixer, AI robots.txt simulator, MCP OAuth RFC 9728 debugger, AGENTS.md/SKILL.md linter, ARD v0.91 validator/migrator, and .well-known stack ZIP builder.",
+      representativeQueries: [
+        "Fix Chrome Lighthouse Agentic Browsing ai-catalog.json schema is invalid",
+        "Simulate AI bot rules in robots.txt and generate Content-Signal",
+        "Validate MCP OAuth RFC 9728, AGENTS.md, and ARD v0.91 manifests",
+      ],
+      updatedAt: `${TODAY}T00:00:00Z`,
+    },
     {
       "@context": "https://agenticresourcediscovery.org/context/v1",
       identifier: "urn:air:agenticresources.dev:mcp:agenticweb-wiki",
@@ -657,12 +718,13 @@ writeOut("llms.txt", `# Agentic Resources (agenticresources.dev)
 > Browser-local problem-solving workbench for the Agentic Web — zero server uploads, zero SSRF, companion to the agenticweb.wiki encyclopedia and MCP server.
 
 ## Interactive Tools
-- [All-in-One .well-known Stack ZIP Builder](${BASE}/): Generate synchronized ard.json, ai-catalog.json, mcp/server-card.json, agent-card.json, llms.txt, robots.txt, and host headers.
+- [All-in-One .well-known Stack ZIP Builder](${BASE}/): Generate SEP-2127 MCP Server Cards, A2A Agent Cards, ARD manifests, llms.txt, robots.txt, and host headers.
 - [Lighthouse Agentic Browsing Fixer](${BASE}/lighthouse-agentic-browsing/): Parse Chrome Lighthouse 13.7 JSON reports locally and generate SPA soft-404 fix configs for Cloudflare, Vercel, Next.js, Netlify, Nginx, and WordPress.
-- [AI Bot robots.txt Simulator](${BASE}/robots-ai/): RFC 9309 longest-match simulation across 20 AI bots plus Content-Signal and Agentmap generator.
-- [MCP OAuth / RFC 9728 Debugger](${BASE}/mcp-oauth/): Pre-flight validator for OAuth 2.1 Protected Resource Metadata, RFC 8414, WWW-Authenticate headers, and SEP-991 CIMD documents.
-- [AGENTS.md & SKILL.md Bloat Linter](${BASE}/agents-md/): Measure upfront context token burn, flag offloadable linter rules, detect hidden Unicode/prompt injection, and convert formats.
-- [ARD v0.91 Validator & Migrator](${BASE}/ard/): Validate ARD v0.91 conformance and 1-click migrate legacy ai-catalog.json manifests.
+- [AI Bot robots.txt Simulator](${BASE}/robots-ai/): RFC 9309 exact-token simulation across 24 AI bots plus Content-Signal and Agentmap generator.
+- [MCP OAuth / RFC 9728 Debugger](${BASE}/mcp-oauth/): Pre-flight validator for OAuth 2.1 Protected Resource Metadata, RFC 8414, 401/403 WWW-Authenticate headers, and SEP-991 CIMD documents.
+- [AGENTS.md & SKILL.md Bloat Linter](${BASE}/agents-md/): Measure Latin & CJK upfront context token burn, flag offloadable linter rules, detect hidden Unicode/prompt injection, and convert formats.
+- [ARD v0.91 Validator & Migrator](${BASE}/ard/): Validate ARD v0.91 conformance with Lighthouse parity and losslessly migrate legacy ai-catalog.json manifests.
+- [Machine-Readable Tool Catalog](${BASE}/tools.json): JSON list of all 6 browser-local tools.
 
 ## Spec Authority & Programmatic MCP
 - [AgenticWeb.wiki Encyclopedia](https://agenticweb.wiki/): Primary-source specifications, comparisons, and ecosystem analytics across 132+ protocols.
@@ -684,4 +746,4 @@ ${sitemapUrls}
 </urlset>
 `);
 
-console.log(`Built ${PAGES.length} tool pages + 404 + manifests into ${DIST}`);
+console.log(`Built ${PAGES.length} tool pages + 404 + tools.json + manifests into ${DIST}`);
