@@ -120,9 +120,19 @@ export function validateMcpOAuth(rawText, mode = "auto") {
     (h.severity === "error" ? errors : warnings).push({ code: h.code, path: "$", message: h.message });
   }
 
-  const looksLikeAuthHeader = /^www-authenticate\s*:/i.test(text) || /^(?:bearer|basic)\b/i.test(text);
+  // Support pasting a full HTTP 401/403 response block (extract WWW-Authenticate header lines)
+  let authSource = text;
+  if (/^HTTP\/\d(?:\.\d)?\s+\d{3}\b/i.test(text)) {
+    const headerBlock = text.split(/\r?\n\r?\n/)[0];
+    const wwwLines = headerBlock.split(/\r?\n/).filter((l) => /^www-authenticate\s*:/i.test(l.trim()));
+    if (wwwLines.length > 0) {
+      authSource = wwwLines.join("\n");
+    }
+  }
+
+  const looksLikeAuthHeader = /^www-authenticate\s*:/i.test(authSource) || /^(?:bearer|basic)\b/i.test(authSource);
   if (mode === "www-authenticate" || (mode === "auto" && looksLikeAuthHeader)) {
-    const bearers = parseBearerChallenges(text);
+    const bearers = parseBearerChallenges(authSource);
     if (bearers.length === 0) {
       errors.push({ code: "MISSING_BEARER_SCHEME", path: "WWW-Authenticate", message: "MCP OAuth 2.1 challenges must include a `Bearer` auth scheme challenge." });
       return { ok: false, detectedType: "www-authenticate", errors, warnings, info };
@@ -359,6 +369,13 @@ export function validateMcpOAuth(rawText, mode = "auto") {
     }
     if (authMethod === "private_key_jwt" && !doc.jwks_uri && !doc.jwks) {
       errors.push({ code: "CIMD_MISSING_JWKS", path: "/jwks_uri", message: "`private_key_jwt` requires `jwks_uri` or `jwks`." });
+    }
+    if (authMethod === "tls_client_auth" || authMethod === "self_signed_tls_client_auth") {
+      warnings.push({
+        code: "CIMD_MTLS_INTEROP_WARNING",
+        path: "/token_endpoint_auth_method",
+        message: `"${authMethod}" requires mTLS certificate binding (RFC 8705) on the authorization server and matching subject/jwks metadata — many MCP OAuth servers only accept "none" (PKCE) or "private_key_jwt".`,
+      });
     }
   }
 

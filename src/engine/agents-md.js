@@ -76,7 +76,9 @@ export function lintAgentInstructions(rawText, format = "auto") {
   }
 
   lines.forEach((line, i) => {
-    if (/(?:\.\.[\\/]){1,}/.test(line)) {
+    // Skip benign shell directory navigation like `cd ../repo`, flag deep traversal or sensitive file escapes
+    const withoutBenignCd = line.replace(/\bcd\s+\.\.[\\/][A-Za-z0-9._-]+/g, "");
+    if (/(?:\.\.[\\/]){1,}/.test(withoutBenignCd)) {
       warnings.push({
         code: "PARENT_PATH_TRAVERSAL",
         line: i + 1,

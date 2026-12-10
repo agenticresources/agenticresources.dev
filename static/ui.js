@@ -110,7 +110,9 @@ function initBundleBuilder() {
     }
   });
   typeIn.addEventListener("change", () => {
-    incMcpIn.checked = typeIn.value === "saas";
+    const isSaas = typeIn.value === "saas";
+    incMcpIn.checked = isSaas;
+    incLlmsIn.checked = !isSaas && !incA2aIn.checked;
   });
 
   function render() {

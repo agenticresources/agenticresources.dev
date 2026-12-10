@@ -27,7 +27,7 @@ export function buildAgentStackFiles({
   mcpUrl = "",
   includeMcp,
   includeA2a = false,
-  includeLlmsInArd = false,
+  includeLlmsInArd,
   allowTraining = false,
   hostPlatform = "cloudflare",
 } = {}) {
@@ -41,12 +41,24 @@ export function buildAgentStackFiles({
     };
   }
 
-  const name = String(siteName || dom).trim().slice(0, 100);
-  const desc = String(description || "Agent-ready site.").trim().slice(0, 300);
+  const name = String(siteName || dom).replace(/[\r\n]+/g, " ").trim().slice(0, 100);
+  // Collapse newlines so multi-line descriptions never inject Markdown headings into llms.txt
+  const desc = String(description || "Agent-ready site.").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
   const desc100 = desc.length > 100 ? desc.slice(0, 97).trimEnd() + "..." : desc;
-  const hasMcp = includeMcp !== undefined ? Boolean(includeMcp) : (siteType === "saas" || Boolean(mcpUrl && isValidHttpsUrl(mcpUrl)));
+  const rawMcp = String(mcpUrl || "").trim();
+  const hasMcp = includeMcp !== undefined ? Boolean(includeMcp) : (siteType === "saas" || Boolean(rawMcp));
   const hasA2a = Boolean(includeA2a);
-  const validMcp = mcpUrl && isValidHttpsUrl(mcpUrl) ? mcpUrl : `https://${dom}/mcp`;
+  if (hasMcp && rawMcp && !isValidHttpsUrl(rawMcp)) {
+    return {
+      ok: false,
+      code: "INVALID_MCP_URL",
+      message: "MCP endpoint URL must be a valid https:// URL (or leave blank to default to https://<domain>/mcp).",
+      files: [],
+    };
+  }
+  const validMcp = rawMcp ? rawMcp : `https://${dom}/mcp`;
+  // For docs/commerce (no MCP/A2A selected), default includeLlmsInArd=true so ard.json & ai-catalog.json are still generated!
+  const withLlmsInArd = includeLlmsInArd !== undefined ? Boolean(includeLlmsInArd) : (!hasMcp && !hasA2a);
   const today = new Date().toISOString().slice(0, 10);
   const cardName = `${reverseDns(dom)}/${slugify(name)}`.slice(0, 200);
 
@@ -84,7 +96,7 @@ export function buildAgentStackFiles({
     });
   }
 
-  if (includeLlmsInArd) {
+  if (withLlmsInArd) {
     ardEntries.push({
       "@context": "https://agenticresourcediscovery.org/context/v1",
       identifier: `urn:air:${dom}:llms-txt`,

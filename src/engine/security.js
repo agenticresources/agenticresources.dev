@@ -14,7 +14,7 @@ const FORBIDDEN_KEYS = new Set(["__proto__", "prototype"]);
 export const HOSTILE_TEXT_PATTERNS = [
   { code: "UNICODE_BIDI_OVERRIDE", re: /[\u202A-\u202E\u2066-\u2069]/g, label: "Unicode bidirectional override control character" },
   { code: "UNICODE_TAG_SMUGGLING", re: /\uDB40[\uDC00-\uDC7F]/g, label: "Invisible Unicode Tag block smuggling (U+E0000-E007F)" },
-  { code: "ZERO_WIDTH_CHAR", re: /[\u200B-\u200C\u200E-\u200F\uFEFF]/g, label: "Zero-width invisible character (possible hidden text)" },
+  { code: "ZERO_WIDTH_CHAR", re: /[\u200B\u200E-\u200F\uFEFF]/g, label: "Zero-width invisible character (possible hidden text)" },
   { code: "ANSI_ESCAPE", re: /\x1B\[[0-9;]*[A-Za-z]/g, label: "ANSI terminal escape sequence" },
   {
     code: "PROMPT_INJECTION_PHRASE",

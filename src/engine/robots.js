@@ -42,9 +42,17 @@ export const AI_BOTS = [
  * Never decodes reserved delimiters (/, ?, #, %, *, $ — i.e., %2A stays literal '*' and %24 stays literal '$'!).
  */
 function decodeSafeUnreserved(str) {
-  return String(str || "").replace(/%([0-9a-fA-F]{2})/g, (m, hex) => {
+  // 1. Decode valid UTF-8 non-ASCII sequences (e.g. %C3%A9 -> é) per RFC 9309 §2.2.2
+  const withUtf8 = String(str || "").replace(/(?:%[89A-Fa-f][0-9A-Fa-f])+/g, (seq) => {
+    try {
+      return decodeURIComponent(seq);
+    } catch {
+      return seq.toUpperCase();
+    }
+  });
+  // 2. Decode ASCII unreserved RFC 3986 chars + space (%20) — never %, *, $, /, ?, #
+  return withUtf8.replace(/%([0-7][0-9a-fA-F])/g, (m, hex) => {
     const code = parseInt(hex, 16);
-    // Unreserved RFC 3986 (A-Z, a-z, 0-9, -, ., _, ~) + space (%20) — never %, *, $, /, ?, #
     const isUnreserved =
       (code >= 0x41 && code <= 0x5a) ||
       (code >= 0x61 && code <= 0x7a) ||
@@ -77,7 +85,11 @@ function normalizeTargetPath(rawPath) {
  */
 function tokenizeRobotsPattern(pattern) {
   const anchoredEnd = pattern.endsWith("$") && !pattern.toUpperCase().endsWith("%24");
-  const body = anchoredEnd ? pattern.slice(0, -1) : pattern;
+  const rawBody = anchoredEnd ? pattern.slice(0, -1) : pattern;
+  // Normalize UTF-8 multi-byte escapes (e.g. %C3%A9 -> é) before walking ASCII chars, keeping %2A/%24 intact
+  const body = rawBody.replace(/(?:%[89A-Fa-f][0-9A-Fa-f])+/g, (seq) => {
+    try { return decodeURIComponent(seq); } catch { return seq.toUpperCase(); }
+  });
   const tokens = [];
   for (let i = 0; i < body.length; i++) {
     if (body[i] === "*") {

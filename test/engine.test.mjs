@@ -469,3 +469,49 @@ test("Opus Final Review RED->GREEN: Nginx types {}, robots single-decode & %2A/%
   assert.equal(encDot.ok, false);
   assert.equal(encDot.errors.filter((e) => e.code === "URL_DOT_SEGMENT_FORBIDDEN").length, 2);
 });
+
+test("Final Polish RED->GREEN: Docs/Commerce ARD output, multi-line desc, bad MCP URL, UTF-8 robots /café, full HTTP 401 paste, tls_client_auth warn, Persian ZWNJ & cd ../repo", () => {
+  // Docs site defaults to emitting ard.json + ai-catalog.json via llms.txt when includeLlmsInArd not explicitly false
+  const docsDefault = buildAgentStackFiles({ domain: "docs.acme.dev", siteName: "Acme Docs", siteType: "docs" });
+  assert.equal(docsDefault.ok, true);
+  const paths = docsDefault.files.map((f) => f.path);
+  assert.ok(paths.includes(".well-known/ard.json"));
+  assert.ok(paths.includes(".well-known/ai-catalog.json"));
+
+  // Multi-line description collapsed to single blockquote line in llms.txt (cannot inject a Markdown heading line)
+  const ml = buildAgentStackFiles({ domain: "acme.dev", siteName: "Acme", description: "Line one\n## Injected Heading\nLine two", siteType: "docs" });
+  const llms = ml.files.find((f) => f.path === "llms.txt").content;
+  assert.equal(/^##\s+Injected/m.test(llms), false);
+  assert.match(llms, /^> Line one ## Injected Heading Line two$/m);
+
+  // Invalid / http:// MCP URL returns explicit INVALID_MCP_URL error instead of silently replacing
+  const badMcp = buildAgentStackFiles({ domain: "acme.dev", siteName: "Acme", siteType: "saas", includeMcp: true, mcpUrl: "http://insecure.example/mcp" });
+  assert.equal(badMcp.ok, false);
+  assert.equal(badMcp.code, "INVALID_MCP_URL");
+
+  // UTF-8 percent-encoded robots path (/caf%C3%A9 matches /café) without breaking %2541 or %2A
+  assert.equal(matchRobotsPattern("/caf%C3%A9", "/café"), true);
+  assert.equal(matchRobotsPattern("/caf%C3%A9", "/caf%C3%A9"), true);
+
+  // Full HTTP 401 response pasted into OAuth debugger extracts WWW-Authenticate instead of failing as INVALID_JSON
+  const fullHttp401 = "HTTP/2 401\r\ncontent-type: application/json\r\nwww-authenticate: Bearer resource_metadata=\"https://mcp.example.com/.well-known/oauth-protected-resource/mcp\", scope=\"mcp:read\"\r\n\r\n{\"error\":\"unauthorized\"}";
+  const httpRes = validateMcpOAuth(fullHttp401, "auto");
+  assert.equal(httpRes.ok, true);
+  assert.equal(httpRes.detectedType, "www-authenticate");
+
+  // tls_client_auth in CIMD emits a clear interoperability warning
+  const tlsCimd = validateMcpOAuth(JSON.stringify({
+    client_id: "https://app.example/oauth/client.json",
+    client_name: "mTLS Client",
+    redirect_uris: ["https://app.example/cb"],
+    token_endpoint_auth_method: "tls_client_auth",
+  }), "cimd");
+  assert.equal(tlsCimd.ok, true);
+  assert.ok(tlsCimd.warnings.some((w) => w.code === "CIMD_MTLS_INTEROP_WARNING"));
+
+  // Persian ZWNJ (می‌خواهم) and benign `cd ../repo` must NOT trigger warnings
+  const persianAndCd = "# Notes\nLocalized label: می\u200Cخواهم\nRun `cd ../repo && npm test` when testing sibling packages.\n";
+  const lintClean = lintAgentInstructions(persianAndCd, "agents-md");
+  assert.equal(lintClean.ok, true);
+  assert.equal(lintClean.warnings.filter((w) => w.code === "ZERO_WIDTH_CHAR" || w.code === "PARENT_PATH_TRAVERSAL").length, 0);
+});
