@@ -152,10 +152,8 @@ function initBundleBuilder() {
     preEl.textContent = currentBundle.files[activeIdx].content;
   }
 
-  [domIn, nameIn, descIn, typeIn, mcpIn, incMcpIn, incA2aIn, incLlmsIn, hostIn, trainIn].forEach((n) => {
-    n.addEventListener("input", render);
-    n.addEventListener("change", render);
-  });
+  [domIn, nameIn, descIn, mcpIn].forEach((n) => n.addEventListener("input", render));
+  [typeIn, hostIn, incMcpIn, incA2aIn, incLlmsIn, trainIn].forEach((n) => n.addEventListener("change", render));
 
   copyBtn.addEventListener("click", () => {
     if (currentBundle && currentBundle.ok) copyText(currentBundle.files[activeIdx].content, copyBtn);
@@ -326,10 +324,8 @@ function initRobotsTool() {
   document.getElementById("rb-run").addEventListener("click", runSim);
   document.getElementById("rb-sample").addEventListener("click", () => { ta.value = SAMPLE_BROKEN_ROBOTS; runSim(); });
   document.getElementById("rb-use-gen").addEventListener("click", () => { ta.value = genPre.textContent; runSim(); });
-  [genDom, genSearch, genLive, genTrain, genSignal, genAgentmap].forEach((n) => {
-    n.addEventListener("input", runGen);
-    n.addEventListener("change", runGen);
-  });
+  genDom.addEventListener("input", runGen);
+  [genSearch, genLive, genTrain, genSignal, genAgentmap].forEach((n) => n.addEventListener("change", runGen));
   genCopy.addEventListener("click", () => copyText(genPre.textContent, genCopy));
   ta.value = SAMPLE_BROKEN_ROBOTS;
   runSim();
@@ -431,7 +427,8 @@ function initAgentsMdTool() {
   document.getElementById("am-run").addEventListener("click", run);
   document.getElementById("am-sample").addEventListener("click", () => { ta.value = SAMPLE_BLOATED_AGENTS_MD; run(); });
   document.getElementById("am-conv-copy").addEventListener("click", (e) => copyText(convPre.textContent, e.currentTarget));
-  [fmtSel, convTarget, convName].forEach((n) => { n.addEventListener("change", run); n.addEventListener("input", run); });
+  convName.addEventListener("input", run);
+  [fmtSel, convTarget].forEach((n) => n.addEventListener("change", run));
   wireFileDrop(document.getElementById("am-drop"), document.getElementById("am-file"), ta, run);
   ta.value = SAMPLE_BLOATED_AGENTS_MD;
   run();
