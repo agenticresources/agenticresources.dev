@@ -398,9 +398,13 @@ test("Tier 1 WebMCP + Grokbot QA fixes + Stack ZIP Builder parity", async () => 
   assert.match(genHeaders.content, /Content-Signal:/);
   assert.match(genHeaders.content, /rel="api-catalog"/);
 
-  // 2. Grokbot QA fixes on built files
+  // 2. Grokbot QA + SERP snippet hygiene fixes on built files
   const homeHtml = fs.readFileSync(path.join(DIST, "index.html"), "utf8");
   assert.ok(homeHtml.includes('rel="alternate" type="text/markdown" href="https://agenticresources.dev/index.md"'));
+  assert.ok(homeHtml.includes('"@type":"WebSite","name":"Agentic Resources"'));
+  assert.ok(homeHtml.includes('<div class="noscript-banner" data-nosnippet>'));
+  assert.ok(homeHtml.includes('<div class="trust-bar" data-nosnippet>'));
+  assert.ok(homeHtml.includes('<div class="authority-box" data-nosnippet>'));
   const ardHtml = fs.readFileSync(path.join(DIST, "ard/index.html"), "utf8");
   assert.ok(ardHtml.includes('rel="alternate" type="text/markdown" href="https://agenticresources.dev/ard/index.md"'));
   assert.equal(/lossless/i.test(ardHtml), false);

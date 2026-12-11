@@ -51,6 +51,17 @@ function layout({ route, outFile, title, description, eyebrow, heading, lede, bo
     return `<a href="${item.href}"${cur}>${esc(item.label)}</a>`;
   }).join("");
 
+  const websiteJsonLd =
+    !isErrorPage && route === "/"
+      ? `\n<script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "WebSite",
+          name: "Agentic Resources",
+          alternateName: "agenticresources.dev",
+          url: `${BASE}/`,
+        })}</script>`
+      : "";
+
   const jsonLdTag = isErrorPage
     ? ""
     : `<script type="application/ld+json">${JSON.stringify({
@@ -63,14 +74,14 @@ function layout({ route, outFile, title, description, eyebrow, heading, lede, bo
         url: canonical,
         description,
         publisher: { "@type": "Organization", name: "Belgravia Labs", url: "https://agenticweb.wiki/" },
-      })}</script>`;
+      })}</script>${websiteJsonLd}`;
 
   const canonicalOrNoindex = isErrorPage
     ? '<meta name="robots" content="noindex">'
     : `<link rel="canonical" href="${esc(canonical)}">`;
 
   const authorityHtml = specLink
-    ? `<div class="authority-box">
+    ? `<div class="authority-box" data-nosnippet>
         <div>
           <strong>Spec Authority &amp; Agent MCP</strong>
           <p class="small">Need the full primary-source specification, adoption analytics, or automated CLI/IDE validation?</p>
@@ -123,12 +134,12 @@ ${jsonLdTag}
       <p class="eyebrow">${esc(eyebrow)}</p>
       <h1>${esc(heading)}</h1>
       <p class="lede">${esc(lede)}</p>
-      <div class="trust-bar">
+      <div class="trust-bar" data-nosnippet>
         <span class="pill ok">100% Browser-Local · Zero Server Uploads</span>
         <span class="pill">Zero SSRF · Deterministic Rules</span>
         <a class="pill" href="https://agenticweb.wiki/">Encyclopedia &amp; Analytics → agenticweb.wiki</a>
       </div>
-      <noscript><div class="noscript-banner">JavaScript is disabled. These tools run 100% locally in your browser without server uploads — enable JavaScript to run interactive validators and generators, or use <a href="https://agenticweb.wiki/connect/">agenticweb.wiki/mcp</a> from your terminal.</div></noscript>
+      <noscript><div class="noscript-banner" data-nosnippet>JavaScript is disabled. These tools run 100% locally in your browser without server uploads — enable JavaScript to run interactive validators and generators, or use <a href="https://agenticweb.wiki/connect/">agenticweb.wiki/mcp</a> from your terminal.</div></noscript>
     </div>
   </section>
   <div class="wrap">
