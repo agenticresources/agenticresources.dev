@@ -304,6 +304,7 @@ export function analyzeLighthouseReport(rawText) {
     let status = "not_applicable";
     if (mode === "error") {
       status = "error";
+      if (spec.scored) applicable += 1;
     } else if (!spec.scored || mode === "informative") {
       status = "informative";
     } else if (mode === "notApplicable" || mode === "manual") {
@@ -319,7 +320,7 @@ export function analyzeLighthouseReport(rawText) {
 
     let diagnosis = spec.fix;
     if (status === "error") {
-      diagnosis = `Lighthouse runtime error while running ${spec.id}${a.errorMessage ? `: ${String(a.errorMessage).slice(0, 180)}` : ""} (excluded from pass ratio; re-run Lighthouse).`;
+      diagnosis = `Lighthouse runtime error while running ${spec.id}${a.errorMessage ? `: ${String(a.errorMessage).slice(0, 180)}` : ""} (counted as not passed in pass ratio; re-run Lighthouse).`;
     } else if (status === "fail" && (spec.id === "ard-schema" || spec.id === "llms-txt")) {
       if (/unexpected token\s*['"`]?<|malformed json.*<|received an html page|not valid json|syntaxerror/i.test(errText)) {
         diagnosis = "SPA / Soft-404 Trap detected in Lighthouse details: your server returned HTTP 200 HTML (index.html) instead of JSON/Markdown or HTTP 404. Apply the host recipe below.";
@@ -339,6 +340,9 @@ export function analyzeLighthouseReport(rawText) {
     } else if (status === "pass_warn" && spec.id === "ard-schema") {
       if (/legacy location/i.test(errText)) {
         traps.push({ code: "LEGACY_DISCOVERY_WARNING", audit: spec.id, message: "Manifest was only found via legacy ai-catalog path (score 0.9)." });
+      }
+      if (/manifest location could not be loaded/i.test(errText)) {
+        traps.push({ code: "BROKEN_ADVERTISED_ARD_LINK", audit: spec.id, message: "An advertised ARD manifest location could not be loaded (score 0.9)." });
       }
       diagnosis = detailItems.length > 0
         ? `Scored 0.9 (counts as Pass with warnings): ${detailItems.map((d) => (d.element ? `[${d.element}] ${d.issue}` : d.issue)).join(" • ")}`

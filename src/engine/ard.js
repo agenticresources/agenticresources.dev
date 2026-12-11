@@ -186,7 +186,7 @@ export function validateArdManifest(rawText) {
         errors.push({ code: "INVALID_URN_AIR", path: `${base}/identifier`, message: "Invalid URN; must match `urn:air:<publisher>:<name>[:<kind>]` (2 or 3 components after `urn:air:`)." });
       }
       if (seenIds.has(entry.identifier)) {
-        errors.push({ code: "DUPLICATE_IDENTIFIER", path: `${base}/identifier`, message: "Duplicate `identifier` in manifest." });
+        infos.push({ code: "DUPLICATE_IDENTIFIER", path: `${base}/identifier`, message: "Duplicate `identifier` in manifest (Lighthouse 13.7 still scores 1.0, but identifiers should be unique)." });
       }
       seenIds.add(entry.identifier);
     }

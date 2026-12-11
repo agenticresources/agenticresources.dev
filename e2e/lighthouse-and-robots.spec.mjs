@@ -60,14 +60,14 @@ test.describe("Lighthouse Agentic Browsing (/lighthouse-agentic-browsing/)", () 
     ).toHaveCount(1);
   });
 
-  test("custom JSON upload: error audit, 1/2 ratio, no WAF false positive", async ({ page }) => {
+  test("custom JSON upload: error audit, 1/3 ratio, no WAF false positive", async ({ page }) => {
     const out = page.locator("#lh-output");
     await page.locator("#lh-file").setInputFiles({
       name: "custom-lhr.json",
       mimeType: "application/json",
       buffer: Buffer.from(JSON.stringify(CUSTOM_LIGHTHOUSE_JSON)),
     });
-    await expect(metricValue(out, "Agentic Browsing Ratio")).toHaveText("1/2");
+    await expect(metricValue(out, "Agentic Browsing Ratio")).toHaveText("1/3");
     await expect(out.locator(".finding.error strong", { hasText: "WAF_429_BLOCK" })).toHaveCount(0);
     await expect(resultRow(out, "ard-schema").locator("span.pill")).toHaveText("ERROR");
     await expect(page.locator("#lh-input")).toHaveValue(/Fetched 14290 bytes/);

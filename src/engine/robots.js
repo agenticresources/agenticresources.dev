@@ -199,7 +199,13 @@ function parseRobotsGroups(raw) {
   return { groups, sitemaps, agentmaps, contentSignals, warnings };
 }
 
+export const MAX_ROBOTS_BYTES = 600 * 1024;
+
 function evaluateBotOnPath(groups, botToken, targetPath) {
+  // RFC 9309 §2.3.1.5: /robots.txt itself is always allowed regardless of Disallow rules
+  if (targetPath === "/robots.txt" || targetPath.startsWith("/robots.txt?")) {
+    return { allowed: true, matchedAgent: null, matchedRule: null, alwaysAllowedRobotsTxt: true };
+  }
   const tokenLower = botToken.toLowerCase();
   // RFC 9309 §2.2.1: exact case-insensitive product token match; fallback to "*" wildcard group
   let exactRules = [];
@@ -251,8 +257,8 @@ function evaluateBotOnPath(groups, botToken, targetPath) {
 export function simulateRobots(rawText, targetPath = "/") {
   const text = String(rawText || "");
   const bytes = utf8Bytes(text);
-  if (bytes > MAX_TEXT_BYTES) {
-    return { ok: false, code: "PAYLOAD_TOO_LARGE", message: `robots.txt exceeds ${MAX_TEXT_BYTES} bytes.` };
+  if (bytes > MAX_ROBOTS_BYTES) {
+    return { ok: false, code: "PAYLOAD_TOO_LARGE", message: `robots.txt exceeds ${MAX_ROBOTS_BYTES} bytes.` };
   }
   const path = normalizeTargetPath(targetPath);
   const parsed = parseRobotsGroups(text);
@@ -274,9 +280,11 @@ export function simulateRobots(rawText, targetPath = "/") {
       ...bot,
       allowed: verdict.allowed,
       matchedAgent: verdict.matchedAgent,
-      matchedRule: verdict.matchedRule
-        ? `${verdict.matchedRule.type === "allow" ? "Allow" : "Disallow"}: ${verdict.matchedRule.pattern} (L${verdict.matchedRule.line})`
-        : "default allow",
+      matchedRule: verdict.alwaysAllowedRobotsTxt
+        ? "RFC 9309: /robots.txt always allowed"
+        : (verdict.matchedRule
+            ? `${verdict.matchedRule.type === "allow" ? "Allow" : "Disallow"}: ${verdict.matchedRule.pattern} (L${verdict.matchedRule.line})`
+            : "default allow"),
     };
   });
 

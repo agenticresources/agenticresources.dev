@@ -126,8 +126,7 @@ const RAW_TOOLS = [
       properties: {
         robots_txt: {
           type: "string",
-          minLength: 1,
-          description: "Full robots.txt file content to simulate.",
+          description: "Full robots.txt file content to simulate (empty string is valid RFC 9309 allow-all).",
         },
         path: {
           type: "string",

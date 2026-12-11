@@ -76,8 +76,8 @@ export function lintAgentInstructions(rawText, format = "auto") {
   }
 
   lines.forEach((line, i) => {
-    // Skip benign shell directory navigation like `cd ../repo`, flag deep traversal or sensitive file escapes
-    const withoutBenignCd = line.replace(/\bcd\s+\.\.[\\/][A-Za-z0-9._-]+/g, "");
+    // Skip benign single-hop sibling directory navigation like `cd ../repo` (never dotfiles like `cd ../.ssh` or deeper chains)
+    const withoutBenignCd = line.replace(/\bcd\s+\.\.[\\/][A-Za-z0-9][A-Za-z0-9_-]*(?=$|\s|&&|;|\|)/g, "");
     if (/(?:\.\.[\\/]){1,}/.test(withoutBenignCd)) {
       warnings.push({
         code: "PARENT_PATH_TRAVERSAL",
@@ -107,8 +107,8 @@ export function lintAgentInstructions(rawText, format = "auto") {
       };
       if (!frontmatter.name) {
         errors.push({ code: "SKILL_MISSING_NAME", line: 1, message: "SKILL.md frontmatter requires `name`." });
-      } else if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(frontmatter.name)) {
-        errors.push({ code: "SKILL_INVALID_NAME", line: 1, message: `SKILL.md \`name\` ("${frontmatter.name.slice(0, 40)}") must be lowercase alphanumeric + hyphens, <= 64 chars.` });
+      } else if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(frontmatter.name) || frontmatter.name.includes("--")) {
+        errors.push({ code: "SKILL_INVALID_NAME", line: 1, message: `SKILL.md \`name\` ("${frontmatter.name.slice(0, 40)}") must be 1-64 lowercase alphanumeric + single-hyphen chars, not starting/ending with a hyphen.` });
       }
       if (!frontmatter.description) {
         errors.push({ code: "SKILL_MISSING_DESCRIPTION", line: 1, message: "SKILL.md frontmatter requires `description` (used by agents to decide when to load the skill)." });
@@ -117,6 +117,13 @@ export function lintAgentInstructions(rawText, format = "auto") {
           code: "SKILL_DESCRIPTION_TOO_LONG",
           line: 1,
           message: `SKILL.md description is ${frontmatter.description.length} chars (exceeds agentskills.io 1024-char hard limit).`,
+        });
+      }
+      if (typeof parsedFm.compatibility === "string" && parsedFm.compatibility.length > 500) {
+        errors.push({
+          code: "SKILL_COMPATIBILITY_TOO_LONG",
+          line: 1,
+          message: `SKILL.md compatibility is ${parsedFm.compatibility.length} chars (exceeds agentskills.io 500-char limit).`,
         });
       }
     }
@@ -202,7 +209,14 @@ export function lintAgentInstructions(rawText, format = "auto") {
 export function convertInstructionFormat(rawText, target = "agents-md", skillName = "my-repo-skill") {
   const norm = String(rawText || "").replace(/\r\n?/g, "\n");
   const cleaned = norm.replace(/^---\n[\s\S]*?\n---\n*/, "").trim();
-  const safeName = String(skillName || "my-repo-skill").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "") || "repo-skill";
+  const safeName =
+    String(skillName || "my-repo-skill")
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/-{2,}/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64)
+      .replace(/-+$/g, "") || "repo-skill";
 
   if (target === "skill-md") {
     const rawFirst = cleaned.split("\n").find((l) => l.trim() && !l.startsWith("#")) || "Repository workflow and coding conventions.";

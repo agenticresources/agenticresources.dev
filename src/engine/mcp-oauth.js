@@ -75,7 +75,7 @@ export function expectedRfc9728Path(resourceUrl) {
   try {
     const u = new URL(resourceUrl);
     const p = u.pathname === "/" ? "" : u.pathname.replace(/\/+$/, "");
-    return `${u.origin}/.well-known/oauth-protected-resource${p}`;
+    return `${u.origin}/.well-known/oauth-protected-resource${p}${u.search}`;
   } catch {
     return "";
   }
@@ -171,10 +171,10 @@ export function validateMcpOAuth(rawText, mode = "auto") {
       }
     } else {
       if (!rmVal) {
-        errors.push({
+        warnings.push({
           code: "MISSING_RESOURCE_METADATA_PARAM",
           path: "WWW-Authenticate",
-          message: 'RFC 9728 / MCP OAuth requires `resource_metadata="https://<host>/.well-known/oauth-protected-resource[/path]"` in 401 challenges.',
+          message: 'Recommended (RFC 9728 / MCP OAuth): include `resource_metadata="https://<host>/.well-known/oauth-protected-resource[/path]"` in 401 challenges so clients skip fallback probing.',
         });
       } else if (!isValidHttpsUrl(rmVal)) {
         errors.push({ code: "INVALID_RESOURCE_METADATA_URL", path: "WWW-Authenticate.resource_metadata", message: "`resource_metadata` must be a valid HTTPS URL." });
@@ -281,6 +281,16 @@ export function validateMcpOAuth(rawText, mode = "auto") {
         errors.push({ code: `RFC8414_INVALID_${field.toUpperCase()}`, path: `/${field}`, message: `\`${field}\` must be a valid HTTPS URL.` });
       } else {
         checkUrlHygiene(doc[field], `/${field}`, errors);
+        if (field === "issuer") {
+          const iu = new URL(doc[field]);
+          if (iu.search || iu.hash) {
+            errors.push({
+              code: "RFC8414_ISSUER_QUERY_OR_FRAGMENT",
+              path: "/issuer",
+              message: "RFC 8414 §2 forbids query (`?`) or fragment (`#`) components in `issuer`.",
+            });
+          }
+        }
       }
     }
     const pkce = Array.isArray(doc.code_challenge_methods_supported) ? doc.code_challenge_methods_supported : [];
@@ -294,8 +304,8 @@ export function validateMcpOAuth(rawText, mode = "auto") {
     if (pkce.includes("plain")) {
       warnings.push({ code: "LEGACY_PKCE_PLAIN", path: "/code_challenge_methods_supported", message: 'Remove `"plain"` PKCE method under OAuth 2.1.' });
     }
-    if (Array.isArray(doc.response_types_supported) && !doc.response_types_supported.includes("code")) {
-      errors.push({ code: "MISSING_CODE_RESPONSE_TYPE", path: "/response_types_supported", message: 'OAuth 2.1 requires `"code"` in `response_types_supported`.' });
+    if (!Array.isArray(doc.response_types_supported) || !doc.response_types_supported.includes("code")) {
+      errors.push({ code: "MISSING_CODE_RESPONSE_TYPE", path: "/response_types_supported", message: 'RFC 8414 / OAuth 2.1 requires `response_types_supported` to include `"code"`.' });
     }
     if (Array.isArray(doc.grant_types_supported) && !doc.grant_types_supported.includes("authorization_code")) {
       warnings.push({ code: "MISSING_AUTH_CODE_GRANT", path: "/grant_types_supported", message: 'Interactive MCP user flows require `"authorization_code"` in `grant_types_supported`.' });

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { estimateTokens, safeJsonParse, scanHostileText } from "../src/engine/security.js";
 import { analyzeLighthouseReport, SAMPLE_BROKEN_LIGHTHOUSE, SOFT_404_RECIPES } from "../src/engine/lighthouse.js";
 import { AI_BOTS, generateRobotsTxt, matchRobotsPattern, SAMPLE_BROKEN_ROBOTS, simulateRobots } from "../src/engine/robots.js";
-import { generateRfc9728Template, SAMPLE_BROKEN_MCP_OAUTH, SAMPLE_CLEAN_MCP_OAUTH, validateMcpOAuth } from "../src/engine/mcp-oauth.js";
+import { expectedRfc9728Path, generateRfc9728Template, SAMPLE_BROKEN_MCP_OAUTH, SAMPLE_CLEAN_MCP_OAUTH, validateMcpOAuth } from "../src/engine/mcp-oauth.js";
 import { convertInstructionFormat, lintAgentInstructions, SAMPLE_BLOATED_AGENTS_MD } from "../src/engine/agents-md.js";
 import { classifyArdMediaType, migrateAiCatalogToArd, SAMPLE_LEGACY_AI_CATALOG, validateArdManifest } from "../src/engine/ard.js";
 import { buildAgentStackFiles, createZipBytes, MCP_SERVER_CARD_SCHEMA_V1 } from "../src/engine/bundle.js";
@@ -351,7 +351,7 @@ test("Task 3 RED->GREEN: CRLF/folded SKILL.md YAML, bullet-safe converter, preci
   assert.ok(bigCodes.has("SKILL_DESCRIPTION_TOO_LONG"));
   assert.ok(bigCodes.has("SKILL_OVERSIZED"));
 
-  // #12 Lighthouse: "Fetched 14290 bytes" must NOT trigger WAF_429_BLOCK; error scoreDisplayMode excluded from ratio
+  // #12 Lighthouse: "Fetched 14290 bytes" must NOT trigger WAF_429_BLOCK; error scoreDisplayMode counts in denominator (1/3)
   const lhEdge = analyzeLighthouseReport(JSON.stringify({
     lighthouseVersion: "13.7.0",
     audits: {
@@ -362,7 +362,7 @@ test("Task 3 RED->GREEN: CRLF/folded SKILL.md YAML, bullet-safe converter, preci
     },
   }));
   assert.equal(lhEdge.ok, true);
-  assert.equal(lhEdge.ratio, "1/2");
+  assert.equal(lhEdge.ratio, "1/3");
   assert.equal(lhEdge.audits.find((a) => a.id === "cumulative-layout-shift").status, "error");
   assert.equal(lhEdge.traps.some((t) => t.code === "WAF_429_BLOCK"), false);
 
@@ -514,4 +514,98 @@ test("Final Polish RED->GREEN: Docs/Commerce ARD output, multi-line desc, bad MC
   const lintClean = lintAgentInstructions(persianAndCd, "agents-md");
   assert.equal(lintClean.ok, true);
   assert.equal(lintClean.warnings.filter((w) => w.code === "ZERO_WIDTH_CHAR" || w.code === "PARENT_PATH_TRAVERSAL").length, 0);
+});
+
+test("Golden-Suite 16-failure conformance fixes (RFC 9309, RFC 9728, RFC 8414, Agent Skills, ARD, Lighthouse 13.7)", async () => {
+  // 1. RFC 9309 §2.3.1.5: /robots.txt is ALWAYS allowed even under Disallow: /
+  const rbDis = simulateRobots("User-agent: *\nDisallow: /\n", "/robots.txt");
+  assert.equal(rbDis.ok, true);
+  assert.equal(rbDis.summary.blocked, 0);
+  assert.equal(rbDis.results.every((r) => r.allowed), true);
+
+  // RFC 9309 500 KiB cap reachable (> 128 KB accepted, > 500 KiB warns)
+  const bigRobots = "User-agent: *\nAllow: /\n" + "# pad\n".repeat(30000); // ~180 KB
+  const rb180 = simulateRobots(bigRobots, "/");
+  assert.equal(rb180.ok, true);
+
+  // 2. MCP OAuth: RFC 8414 issuer query/fragment rejected & missing response_types_supported rejected
+  const asBad = validateMcpOAuth(JSON.stringify({
+    issuer: "https://auth.example.com?tenant=1",
+    authorization_endpoint: "https://auth.example.com/authorize",
+    token_endpoint: "https://auth.example.com/token",
+    code_challenge_methods_supported: ["S256"],
+  }), "rfc8414");
+  assert.equal(asBad.ok, false);
+  assert.ok(asBad.errors.some((e) => e.code === "RFC8414_ISSUER_QUERY_OR_FRAGMENT"));
+  assert.ok(asBad.errors.some((e) => e.code === "MISSING_CODE_RESPONSE_TYPE"));
+
+  // MCP OAuth: 401 without resource_metadata is warning, NOT error
+  const wwwNoRm = validateMcpOAuth('WWW-Authenticate: Bearer realm="mcp", scope="mcp:read"', "www-authenticate");
+  assert.equal(wwwNoRm.ok, true);
+  assert.ok(wwwNoRm.warnings.some((w) => w.code === "MISSING_RESOURCE_METADATA_PARAM"));
+
+  // MCP OAuth: expectedRfc9728Path preserves query component
+  assert.equal(
+    expectedRfc9728Path("https://mcp.example.com/v1/mcp?tenant=acme"),
+    "https://mcp.example.com/.well-known/oauth-protected-resource/v1/mcp?tenant=acme",
+  );
+
+  // 3. SKILL.md linter: reject trailing hyphen (pdf-), consecutive hyphens (pdf--processing), oversized compatibility, and cd ../.ssh
+  for (const badName of ["pdf-", "pdf--processing", "-pdf"]) {
+    const r = lintAgentInstructions(`---\nname: ${badName}\ndescription: Valid description.\n---\n\n# Body\n`, "skill-md");
+    assert.equal(r.ok, false, `Expected SKILL_INVALID_NAME for ${badName}`);
+    assert.ok(r.errors.some((e) => e.code === "SKILL_INVALID_NAME"));
+  }
+  const bigCompat = lintAgentInstructions(`---\nname: ok-skill\ndescription: Valid.\ncompatibility: ${"a".repeat(501)}\n---\n\n# Body\n`, "skill-md");
+  assert.equal(bigCompat.ok, false);
+  assert.ok(bigCompat.errors.some((e) => e.code === "SKILL_COMPATIBILITY_TOO_LONG"));
+
+  const sshCd = lintAgentInstructions("# Notes\nRun `cd ../.ssh && ls`\n", "agents-md");
+  assert.ok(sshCd.warnings.some((w) => w.code === "PARENT_PATH_TRAVERSAL"), "cd ../.ssh must be flagged");
+
+  // 4. Converter produces skill names that ALWAYS pass our own linter (no --, <= 64 chars, no trailing -)
+  const converted = convertInstructionFormat("# Rules\n- Keep builds green.\n", "skill-md", "My---Very---Long---Skill---Name---That---Exceeds---Sixty---Four---Characters---Easily---");
+  const lintConv = lintAgentInstructions(converted, "skill-md");
+  assert.equal(lintConv.ok, true, `Converted SKILL.md failed own linter: ${JSON.stringify(lintConv.errors)}`);
+
+  // 5. ARD validator: duplicate identifiers match Lighthouse 13.7 (score 1.0, info-only diagnostic)
+  const dupArd = validateArdManifest(JSON.stringify({
+    entries: [
+      { identifier: "urn:air:acme.dev:api", displayName: "A", type: "application/json", url: "https://acme.dev/a.json", representativeQueries: ["q1", "q2"] },
+      { identifier: "urn:air:acme.dev:api", displayName: "B", type: "application/json", url: "https://acme.dev/b.json", representativeQueries: ["q3", "q4"] },
+    ],
+  }));
+  assert.equal(dupArd.ok, true);
+  assert.equal(dupArd.lighthouseScore, 1);
+  assert.ok(dupArd.infos.some((i) => i.code === "DUPLICATE_IDENTIFIER"));
+
+  // 6. Lighthouse fixer: 0.9 "manifest location could not be loaded" emits BROKEN_ADVERTISED_ARD_LINK, and error mode counts 4/5
+  const lh09 = analyzeLighthouseReport(JSON.stringify({
+    lighthouseVersion: "13.7.0",
+    audits: {
+      "agent-accessibility-tree": { score: 1, scoreDisplayMode: "numeric" },
+      "cumulative-layout-shift": { score: 1, scoreDisplayMode: "numeric" },
+      "webmcp-form-coverage": { score: 1, scoreDisplayMode: "binary" },
+      "webmcp-schema-validity": { score: null, scoreDisplayMode: "error", errorMessage: "Timeout" },
+      "llms-txt": { score: 1, scoreDisplayMode: "binary" },
+      "ard-schema": {
+        score: 0.9,
+        scoreDisplayMode: "numeric",
+        details: { items: [{ element: "Discovery", issue: "Advertised ARD manifest location could not be loaded (404)", severity: "Warning" }] },
+      },
+    },
+  }));
+  assert.equal(lh09.ok, true);
+  assert.equal(lh09.ratio, "5/6");
+  assert.ok(lh09.traps.some((t) => t.code === "BROKEN_ADVERTISED_ARD_LINK"));
+
+  // 7. WebMCP empty robots_txt matches engine (allowed), while missing robots_txt still rejected
+  const { WEBMCP_TOOL_DEFINITIONS } = await import("../src/engine/webmcp.js");
+  const rbTool = WEBMCP_TOOL_DEFINITIONS.find((t) => t.name === "simulate_ai_robots_txt");
+  const emptyRb = JSON.parse((await rbTool.execute({ robots_txt: "" })).content[0].text);
+  assert.equal(emptyRb.ok, true);
+  assert.equal(emptyRb.summary.blocked, 0);
+  const missingRb = JSON.parse((await rbTool.execute({})).content[0].text);
+  assert.equal(missingRb.ok, false);
+  assert.equal(missingRb.code, "INVALID_ARGUMENTS");
 });
