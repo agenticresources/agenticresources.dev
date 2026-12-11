@@ -23,7 +23,7 @@ export interface Env {
 }
 
 export const STRICT_CSP =
-  "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src https://cloudflareinsights.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+  "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
 
 export const CONTENT_SIGNAL = "ai-train=yes, search=yes, ai-input=yes";
 export const DISCOVERY_LINK =
@@ -140,7 +140,7 @@ export function applyHeaders(res: Response, pathname: string): Response {
   headers.set("Content-Security-Policy", STRICT_CSP);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), tools=(self)");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
 
   if (pathname === "/.well-known/ard.json") {
     headers.set("Content-Type", "application/ard+json; charset=utf-8");

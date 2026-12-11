@@ -4,8 +4,9 @@
  * Security invariants:
  *  - Every tool is pure, deterministic, read-only, and 100% browser-local (zero network, zero cookies, zero DOM mutations).
  *  - Feature-detects `document.modelContext || navigator.modelContext` (clean no-op when unsupported).
- *  - Strict input validation + explicit `annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false }`.
- *  - Enforces valid tool names (`^[a-zA-Z0-9_-]+$`) and strict JSON Schema (`additionalProperties: false`) for Lighthouse 13.7 parity.
+ *  - Strict runtime JSON Schema validation (rejects missing required fields, wrong types, bogus enums, and unknown keys).
+ *  - Uses only WebMCP spec annotations (`readOnlyHint: true`, plus `untrustedContentHint: true` on tools echoing caller input).
+ *  - Awaits `registerTool` cleanly and returns single-copy JSON text content (no duplicate payload).
  */
 
 import { analyzeLighthouseReport } from "./lighthouse.js";
@@ -17,24 +18,72 @@ import { buildAgentStackFiles } from "./bundle.js";
 
 const registeredContexts = new WeakSet();
 
-const READ_ONLY_ANNOTATIONS = Object.freeze({
+const READ_ONLY_UNTRUSTED = Object.freeze({
   readOnlyHint: true,
-  idempotentHint: true,
-  openWorldHint: false,
+  untrustedContentHint: true,
 });
 
 function wrapResult(result) {
   return {
     content: [{ type: "text", text: JSON.stringify(result) }],
-    structuredContent: result,
   };
 }
 
-function safeExecute(fn) {
+export function validateToolArgs(rawArgs, schema) {
+  if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+    return { ok: false, code: "INVALID_ARGUMENTS", message: "Tool arguments must be a JSON object." };
+  }
+  const props = schema.properties || {};
+  if (schema.additionalProperties === false) {
+    for (const key of Object.keys(rawArgs)) {
+      if (!Object.hasOwn(props, key)) {
+        return { ok: false, code: "INVALID_ARGUMENTS", message: `Unknown argument: ${key}` };
+      }
+    }
+  }
+  for (const req of schema.required || []) {
+    if (!Object.hasOwn(rawArgs, req) || rawArgs[req] === undefined || rawArgs[req] === null) {
+      return { ok: false, code: "INVALID_ARGUMENTS", message: `Missing required argument: ${req}` };
+    }
+  }
+  for (const [key, spec] of Object.entries(props)) {
+    if (!Object.hasOwn(rawArgs, key) || rawArgs[key] === undefined) continue;
+    const val = rawArgs[key];
+    if (spec.type === "string") {
+      if (typeof val !== "string") {
+        return { ok: false, code: "INVALID_ARGUMENTS", message: `Argument '${key}' must be a string.` };
+      }
+      if (spec.minLength && val.trim().length < spec.minLength) {
+        return { ok: false, code: "INVALID_ARGUMENTS", message: `Argument '${key}' must be a non-empty string.` };
+      }
+    } else if (spec.type === "boolean") {
+      if (typeof val !== "boolean") {
+        return { ok: false, code: "INVALID_ARGUMENTS", message: `Argument '${key}' must be a boolean.` };
+      }
+    } else if (spec.type === "number") {
+      if (typeof val !== "number" || !Number.isFinite(val)) {
+        return { ok: false, code: "INVALID_ARGUMENTS", message: `Argument '${key}' must be a finite number.` };
+      }
+    }
+    if (Array.isArray(spec.enum) && !spec.enum.includes(val)) {
+      return {
+        ok: false,
+        code: "INVALID_ARGUMENTS",
+        message: `Argument '${key}' must be one of: ${spec.enum.join(", ")}.`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
+function createSafeExecutor(schema, fn) {
   return async (rawArgs) => {
-    const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs : {};
+    const check = validateToolArgs(rawArgs, schema);
+    if (!check.ok) {
+      return wrapResult(check);
+    }
     try {
-      return wrapResult(fn(args));
+      return wrapResult(fn(rawArgs));
     } catch (err) {
       return wrapResult({
         ok: false,
@@ -45,12 +94,12 @@ function safeExecute(fn) {
   };
 }
 
-export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
+const RAW_TOOLS = [
   {
     name: "diagnose_lighthouse_agentic",
     description:
       "Diagnose a Chrome Lighthouse 13.7 Agentic Browsing JSON report locally (read-only) and return pass ratios, failing audits, and SPA soft-404 findings.",
-    annotations: READ_ONLY_ANNOTATIONS,
+    annotations: READ_ONLY_UNTRUSTED,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -58,17 +107,18 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
       properties: {
         report_json: {
           type: "string",
+          minLength: 1,
           description: "Raw Lighthouse JSON report text to analyze locally.",
         },
       },
     },
-    execute: safeExecute((args) => analyzeLighthouseReport(String(args.report_json ?? ""))),
+    run: (args) => analyzeLighthouseReport(args.report_json),
   },
   {
     name: "simulate_ai_robots_txt",
     description:
       "Simulate RFC 9309 robots.txt rules locally across 24 AI search, training, and live-fetch bots, detecting Content-Signal and Cloudflare Managed blocks.",
-    annotations: READ_ONLY_ANNOTATIONS,
+    annotations: READ_ONLY_UNTRUSTED,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -76,6 +126,7 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
       properties: {
         robots_txt: {
           type: "string",
+          minLength: 1,
           description: "Full robots.txt file content to simulate.",
         },
         path: {
@@ -84,13 +135,13 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
         },
       },
     },
-    execute: safeExecute((args) => simulateRobots(String(args.robots_txt ?? ""), String(args.path ?? "/"))),
+    run: (args) => simulateRobots(args.robots_txt, args.path ?? "/"),
   },
   {
     name: "validate_mcp_oauth_metadata",
     description:
       "Validate MCP OAuth 2.1 Protected Resource Metadata (RFC 9728), RFC 8414/OIDC server metadata, 401/403 WWW-Authenticate headers, or SEP-991 CIMD JSON locally.",
-    annotations: READ_ONLY_ANNOTATIONS,
+    annotations: READ_ONLY_UNTRUSTED,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -98,22 +149,23 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
       properties: {
         input: {
           type: "string",
+          minLength: 1,
           description: "JSON document or HTTP WWW-Authenticate header / response block to validate.",
         },
         mode: {
           type: "string",
-          enum: ["auto", "prm", "as", "www-authenticate", "cimd"],
+          enum: ["auto", "rfc9728", "rfc8414", "www-authenticate", "cimd"],
           description: "Validation mode (defaults to 'auto').",
         },
       },
     },
-    execute: safeExecute((args) => validateMcpOAuth(String(args.input ?? ""), String(args.mode ?? "auto"))),
+    run: (args) => validateMcpOAuth(args.input, args.mode ?? "auto"),
   },
   {
     name: "lint_agent_instructions",
     description:
       "Audit AGENTS.md, CLAUDE.md, or SKILL.md locally for upfront token burn, offloadable linter rules, hidden prompt-injection patterns, and ../ path escapes.",
-    annotations: READ_ONLY_ANNOTATIONS,
+    annotations: READ_ONLY_UNTRUSTED,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -121,6 +173,7 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
       properties: {
         content: {
           type: "string",
+          minLength: 1,
           description: "Markdown content of AGENTS.md, CLAUDE.md, or SKILL.md.",
         },
         format: {
@@ -130,13 +183,13 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
         },
       },
     },
-    execute: safeExecute((args) => lintAgentInstructions(String(args.content ?? ""), String(args.format ?? "auto"))),
+    run: (args) => lintAgentInstructions(args.content, args.format ?? "auto"),
   },
   {
     name: "validate_ard_manifest",
     description:
       "Validate an Agentic Resource Discovery (/.well-known/ard.json) manifest locally with Chrome Lighthouse 13.7 ard-schema scoring parity.",
-    annotations: READ_ONLY_ANNOTATIONS,
+    annotations: READ_ONLY_UNTRUSTED,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -144,17 +197,18 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
       properties: {
         manifest_json: {
           type: "string",
+          minLength: 1,
           description: "Raw JSON string of /.well-known/ard.json or /.well-known/ai-catalog.json.",
         },
       },
     },
-    execute: safeExecute((args) => validateArdManifest(String(args.manifest_json ?? ""))),
+    run: (args) => validateArdManifest(args.manifest_json),
   },
   {
     name: "migrate_ai_catalog_to_ard",
     description:
       "Upgrade a legacy /.well-known/ai-catalog.json manifest to ARD v0.91 structure while preserving custom fields and reporting skipped or normalized items.",
-    annotations: READ_ONLY_ANNOTATIONS,
+    annotations: READ_ONLY_UNTRUSTED,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -162,6 +216,7 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
       properties: {
         legacy_json: {
           type: "string",
+          minLength: 1,
           description: "Raw JSON string of a legacy ai-catalog.json manifest.",
         },
         fallback_domain: {
@@ -170,15 +225,13 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
         },
       },
     },
-    execute: safeExecute((args) =>
-      migrateAiCatalogToArd(String(args.legacy_json ?? ""), String(args.fallback_domain || "example.com")),
-    ),
+    run: (args) => migrateAiCatalogToArd(args.legacy_json, args.fallback_domain || "example.com"),
   },
   {
     name: "generate_well_known_stack",
     description:
       "Generate a complete agent-ready file set (.well-known/ard.json, api-catalog, MCP/A2A cards, llms.txt, AGENTS.md, robots.txt, and Cloudflare/Vercel headers) as structured JSON.",
-    annotations: READ_ONLY_ANNOTATIONS,
+    annotations: READ_ONLY_UNTRUSTED,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -186,6 +239,7 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
       properties: {
         domain: {
           type: "string",
+          minLength: 1,
           description: "Target website hostname (e.g. 'acme.dev').",
         },
         site_name: {
@@ -224,7 +278,7 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
         },
       },
     },
-    execute: safeExecute((args) =>
+    run: (args) =>
       buildAgentStackFiles({
         domain: args.domain,
         siteName: args.site_name,
@@ -236,9 +290,20 @@ export const WEBMCP_TOOL_DEFINITIONS = Object.freeze([
         includeA2a: args.include_a2a,
         allowTraining: args.allow_training,
       }),
-    ),
   },
-]);
+];
+
+export const WEBMCP_TOOL_DEFINITIONS = Object.freeze(
+  RAW_TOOLS.map((t) =>
+    Object.freeze({
+      name: t.name,
+      description: t.description,
+      annotations: t.annotations,
+      inputSchema: t.inputSchema,
+      execute: createSafeExecutor(t.inputSchema, t.run),
+    }),
+  ),
+);
 
 export function resolveModelContext(env = globalThis) {
   const docMc = env && env.document && env.document.modelContext ? env.document.modelContext : null;
@@ -248,7 +313,7 @@ export function resolveModelContext(env = globalThis) {
   return { mc: null, surface: null };
 }
 
-export function registerWebMcpTools(env = globalThis) {
+export async function registerWebMcpTools(env = globalThis) {
   const { mc, surface } = resolveModelContext(env);
   if (!mc) {
     return { supported: false, surface: null, registered: [], errors: [] };
@@ -256,12 +321,13 @@ export function registerWebMcpTools(env = globalThis) {
   if (registeredContexts.has(mc)) {
     return { supported: true, surface, registered: WEBMCP_TOOL_DEFINITIONS.map((t) => t.name), alreadyRegistered: true, errors: [] };
   }
+  registeredContexts.add(mc);
 
   const registered = [];
   const errors = [];
   for (const tool of WEBMCP_TOOL_DEFINITIONS) {
     try {
-      mc.registerTool({
+      await mc.registerTool({
         name: tool.name,
         description: tool.description,
         inputSchema: tool.inputSchema,
@@ -273,8 +339,8 @@ export function registerWebMcpTools(env = globalThis) {
       errors.push({ name: tool.name, message: err && err.message ? String(err.message) : "registerTool failed" });
     }
   }
-  if (registered.length > 0) {
-    registeredContexts.add(mc);
+  if (registered.length === 0) {
+    registeredContexts.delete(mc);
   }
   return { supported: true, surface, registered, errors };
 }

@@ -107,7 +107,16 @@ function isValidRedirectUri(uri) {
   return { ok: false, reason: "insecure" };
 }
 
+const VALID_MODES = new Set(["auto", "rfc9728", "rfc8414", "www-authenticate", "cimd"]);
+
 export function validateMcpOAuth(rawText, mode = "auto") {
+  if (typeof mode !== "string" || !VALID_MODES.has(mode)) {
+    return {
+      ok: false,
+      code: "INVALID_MODE",
+      message: `Unsupported mode ${JSON.stringify(mode)}. Expected one of: auto, rfc9728, rfc8414, www-authenticate, cimd.`,
+    };
+  }
   const text = String(rawText || "").trim();
   if (!text) return { ok: false, code: "EMPTY_INPUT", message: "Paste RFC 9728 JSON, RFC 8414/OIDC JSON, CIMD client metadata JSON, or a WWW-Authenticate header." };
 

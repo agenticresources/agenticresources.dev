@@ -140,9 +140,14 @@ export function buildAgentStackFiles({
   }, null, 2) + "\n";
 
   const agentCardJson = JSON.stringify({
+    protocolVersion: "1.0",
     name: `${name} Agent`,
     description: desc,
     version: "1.0.0",
+    provider: {
+      organization: name,
+      url: `https://${dom}/`,
+    },
     supportedInterfaces: [
       { url: `https://${dom}/a2a`, protocolBinding: "JSONRPC", protocolVersion: "1.0" },
     ],

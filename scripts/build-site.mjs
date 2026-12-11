@@ -495,8 +495,8 @@ const AGENTS_MD_BODY = `
 
 const ARD_BODY = `
 <section class="section" id="tool-ard">
-  <h2>1. Validate ARD v0.91 + Lossless Legacy <code>ai-catalog.json</code> Migrator</h2>
-  <p class="small">Aligned 1:1 with Chrome Lighthouse 13.7 (<code>ard-schema</code> + <code>ard-entry.schema.json</code>). Losslessly upgrades legacy AI Catalog manifests while preserving custom fields, flattening nested <code>collections</code>, and keeping existing queries.</p>
+  <h2>1. Validate ARD v0.91 + Legacy <code>ai-catalog.json</code> Migrator</h2>
+  <p class="small">Aligned 1:1 with Chrome Lighthouse 13.7 (<code>ard-schema</code> + <code>ard-entry.schema.json</code>). Upgrades legacy AI Catalog manifests while preserving custom fields, flattening nested <code>collections</code>, and keeping existing queries.</p>
   <div class="grid-2 mt-16">
     <div class="card">
       <div class="dropzone" id="ard-drop">
@@ -606,10 +606,10 @@ const PAGES = [
     route: "/ard/",
     outFile: "ard/index.html",
     title: "ARD v0.91 Validator & Migrator — Agentic Resources",
-    description: "Validate /.well-known/ard.json with Chrome Lighthouse 13.7 parity and losslessly migrate legacy ai-catalog.json files locally.",
+    description: "Validate /.well-known/ard.json with Chrome Lighthouse 13.7 parity and migrate legacy ai-catalog.json files locally.",
     eyebrow: "ARD v0.91 · IETF DAWN · application/ard+json",
     heading: "ARD v0.91 Validator & ai-catalog.json Migrator",
-    lede: "Validate domain-anchored urn:air: identifiers, media types, and representativeQueries with Lighthouse parity—or losslessly upgrade legacy ai-catalog.json files.",
+    lede: "Validate domain-anchored urn:air: identifiers, media types, and representativeQueries with Lighthouse parity—or upgrade legacy ai-catalog.json files while preserving custom fields.",
     bodyHtml: ARD_BODY,
     specLink: "https://agenticweb.wiki/protocols/ard/",
     specLabel: "Full ARD Protocol Reference on agenticweb.wiki",
@@ -802,7 +802,7 @@ const ARD_MANIFEST = JSON.stringify({
       displayName: "Agentic Resources Browser-Local Workbench Catalog",
       type: "application/json",
       url: `${BASE}/tools.json`,
-      description: "Structured catalog of 6 browser-local tools on agenticresources.dev: Lighthouse 13.7 Agentic Browsing fixer, AI robots.txt simulator, MCP OAuth RFC 9728 debugger, AGENTS.md/SKILL.md linter, ARD v0.91 validator/migrator, and .well-known stack ZIP builder.",
+      description: "Structured catalog of 6 browser-local tools and 7 read-only WebMCP browser tools (document.modelContext) on agenticresources.dev: Lighthouse 13.7 Agentic Browsing fixer, AI robots.txt simulator, MCP OAuth RFC 9728 debugger, AGENTS.md/SKILL.md linter, ARD v0.91 validator/migrator, and .well-known stack ZIP builder.",
       representativeQueries: [
         "Fix Chrome Lighthouse Agentic Browsing ai-catalog.json schema is invalid",
         "Simulate AI bot rules in robots.txt and generate Content-Signal",
@@ -848,7 +848,7 @@ const API_CATALOG = JSON.stringify({
     {
       anchor: `${BASE}/tools.json`,
       "service-desc": [
-        { href: `${BASE}/tools.json`, type: "application/json" },
+        { href: `${BASE}/tools.json`, type: "application/json", title: "Browser-local workbench and 7 read-only WebMCP tools" },
       ],
       "service-doc": [
         { href: `${BASE}/llms.txt`, type: "text/markdown" },
@@ -883,7 +883,7 @@ writeOut("AGENTS.md", `# agenticresources.dev — Agent Instructions
 ## Scope
 - Browser-local static developer workbench: all 6 interactive tools run 100% in the browser with zero form-data uploads and zero custom backend APIs.
 - Read-only site search is provided at the edge by Cloudflare Search for Agents (\`GET ${BASE}/.well-known/search?q={query}\`, advertised via \`<meta name="agent:*">\`).
-- On WebMCP-capable browsers (\`document.modelContext\` / \`navigator.modelContext\`), 7 strictly read-only tools (\`readOnlyHint: true\`) are registered locally under \`Permissions-Policy: tools=(self)\`.
+- On WebMCP-capable browsers (\`document.modelContext\` / \`navigator.modelContext\`), 7 strictly read-only tools (\`readOnlyHint: true\`, \`untrustedContentHint: true\`) are registered locally within the same-origin tab.
 - Programmatic read-only MCP endpoint and 132+ protocol specs live on companion site: https://agenticweb.wiki/mcp
 
 ## Discovery & Machine Endpoints

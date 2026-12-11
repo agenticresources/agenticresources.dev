@@ -300,62 +300,101 @@ test("Agentic A+ upgrade: api-catalog, AGENTS.md, explicit AI robots.txt, Conten
 });
 
 test("Tier 1 WebMCP + Grokbot QA fixes + Stack ZIP Builder parity", async () => {
-  // 1. WebMCP tool schema validity + readOnlyHint + execution + feature-detect fallback
+  // 1. WebMCP tool schema validity + spec-only annotations + async registration + strict runtime validation
   assert.equal(WEBMCP_TOOL_DEFINITIONS.length, 7);
   for (const t of WEBMCP_TOOL_DEFINITIONS) {
     assert.match(t.name, /^[a-zA-Z0-9_-]+$/);
     assert.equal(t.annotations.readOnlyHint, true);
-    assert.equal(t.annotations.openWorldHint, false);
+    assert.equal(t.annotations.untrustedContentHint, true);
+    assert.equal("idempotentHint" in t.annotations, false);
+    assert.equal("openWorldHint" in t.annotations, false);
     assert.equal(t.inputSchema.type, "object");
     assert.equal(t.inputSchema.additionalProperties, false);
   }
 
   // Unsupported browser -> clean no-op
-  const noop = registerWebMcpTools({});
+  const noop = await registerWebMcpTools({});
   assert.equal(noop.supported, false);
   assert.equal(noop.registered.length, 0);
 
-  // document.modelContext preferred + idempotent double call
+  // document.modelContext preferred (with async registerTool) + idempotent double call
   const registeredDoc = [];
-  const docMc = { registerTool: (def) => registeredDoc.push(def) };
-  const r1 = registerWebMcpTools({ document: { modelContext: docMc } });
+  const docMc = {
+    registerTool: async (def) => {
+      await Promise.resolve();
+      registeredDoc.push(def);
+    },
+  };
+  const r1 = await registerWebMcpTools({ document: { modelContext: docMc } });
   assert.equal(r1.supported, true);
   assert.equal(r1.surface, "document.modelContext");
   assert.equal(registeredDoc.length, 7);
-  const r2 = registerWebMcpTools({ document: { modelContext: docMc } });
+  const r2 = await registerWebMcpTools({ document: { modelContext: docMc } });
   assert.equal(r2.alreadyRegistered, true);
   assert.equal(registeredDoc.length, 7);
 
   // navigator.modelContext fallback
   const registeredNav = [];
-  const navMc = { registerTool: (def) => registeredNav.push(def) };
-  const rNav = registerWebMcpTools({ navigator: { modelContext: navMc } });
+  const navMc = { registerTool: async (def) => registeredNav.push(def) };
+  const rNav = await registerWebMcpTools({ navigator: { modelContext: navMc } });
   assert.equal(rNav.supported, true);
   assert.equal(rNav.surface, "navigator.modelContext");
   assert.equal(registeredNav.length, 7);
 
-  // Live deterministic execution via registered WebMCP tools
+  // Live deterministic execution via registered WebMCP tools (single-copy payload, no duplicate structuredContent)
+  const parseToolPayload = (res) => {
+    assert.equal("structuredContent" in res, false, "Must not duplicate payload in structuredContent");
+    assert.equal(Array.isArray(res.content), true);
+    return JSON.parse(res.content[0].text);
+  };
+
   const ardTool = registeredDoc.find((t) => t.name === "validate_ard_manifest");
   const selfArd = fs.readFileSync(path.join(DIST, ".well-known/ard.json"), "utf8");
-  const ardExec = await ardTool.execute({ manifest_json: selfArd });
-  assert.equal(ardExec.structuredContent.ok, true);
-  assert.equal(ardExec.structuredContent.lighthouseScore, 1);
+  const ardExec = parseToolPayload(await ardTool.execute({ manifest_json: selfArd }));
+  assert.equal(ardExec.ok, true);
+  assert.equal(ardExec.lighthouseScore, 1);
 
   const stackTool = registeredDoc.find((t) => t.name === "generate_well_known_stack");
-  const stackExec = await stackTool.execute({ domain: "acme.dev", site_name: "Acme" });
-  assert.equal(stackExec.structuredContent.ok, true);
-  const paths = stackExec.structuredContent.files.map((f) => f.path);
+  const stackExec = parseToolPayload(await stackTool.execute({ domain: "acme.dev", site_name: "Acme", include_a2a: true }));
+  assert.equal(stackExec.ok, true);
+  const paths = stackExec.files.map((f) => f.path);
   assert.ok(paths.includes(".well-known/api-catalog"));
   assert.ok(paths.includes("AGENTS.md"));
+  assert.ok(paths.includes(".well-known/agent-card.json"));
+
+  // A2A card includes protocolVersion and provider
+  const a2aCard = JSON.parse(stackExec.files.find((f) => f.path === ".well-known/agent-card.json").content);
+  assert.equal(a2aCard.protocolVersion, "1.0");
+  assert.equal(a2aCard.provider.organization, "Acme");
+  assert.equal(a2aCard.provider.url, "https://acme.dev/");
+
+  // Strict runtime schema validation checks (Grokbot real-Chrome QA catches)
+  const oauthTool = registeredDoc.find((t) => t.name === "validate_mcp_oauth_metadata");
+  const badMode = parseToolPayload(await oauthTool.execute({ input: "{}", mode: "bogus" }));
+  assert.equal(badMode.ok, false);
+  assert.equal(badMode.code, "INVALID_ARGUMENTS");
+
+  const badBool = parseToolPayload(await stackTool.execute({ domain: "acme.dev", include_mcp: "false" }));
+  assert.equal(badBool.ok, false);
+  assert.equal(badBool.code, "INVALID_ARGUMENTS");
+
+  const extraKey = parseToolPayload(await stackTool.execute({ domain: "acme.dev", unknown_key: true }));
+  assert.equal(extraKey.ok, false);
+  assert.equal(extraKey.code, "INVALID_ARGUMENTS");
+
+  const robotsTool = registeredDoc.find((t) => t.name === "simulate_ai_robots_txt");
+  const missingRobots = parseToolPayload(await robotsTool.execute({}));
+  assert.equal(missingRobots.ok, false);
+  assert.equal(missingRobots.code, "INVALID_ARGUMENTS");
 
   // Generated AGENTS.md in Stack Builder passes our own linter with zero errors/warnings
-  const genAgents = stackExec.structuredContent.files.find((f) => f.path === "AGENTS.md");
+  const genAgents = stackExec.files.find((f) => f.path === "AGENTS.md");
   const genLint = lintAgentInstructions(genAgents.content, "agents-md");
   assert.equal(genLint.errors.length, 0);
   assert.equal(genLint.warnings.length, 0);
 
   // Generated _headers includes Content-Signal and api-catalog
-  const genHeaders = stackExec.structuredContent.files.find((f) => f.path === "_headers");
+  const genHeaders = stackExec.files.find((f) => f.path === "_headers");
   assert.match(genHeaders.content, /Content-Signal:/);
   assert.match(genHeaders.content, /rel="api-catalog"/);
 
@@ -364,6 +403,9 @@ test("Tier 1 WebMCP + Grokbot QA fixes + Stack ZIP Builder parity", async () => 
   assert.ok(homeHtml.includes('rel="alternate" type="text/markdown" href="https://agenticresources.dev/index.md"'));
   const ardHtml = fs.readFileSync(path.join(DIST, "ard/index.html"), "utf8");
   assert.ok(ardHtml.includes('rel="alternate" type="text/markdown" href="https://agenticresources.dev/ard/index.md"'));
+  assert.equal(/lossless/i.test(ardHtml), false);
+  assert.equal(/lossless/i.test(fs.readFileSync(path.join(DIST, "ard/index.md"), "utf8")), false);
+  assert.equal(/lossless/i.test(fs.readFileSync(path.join(DIST, "tools.json"), "utf8")), false);
   assert.ok(fs.existsSync(path.join(DIST, ".well-known/security.txt")));
 
   const agentsMd = fs.readFileSync(path.join(DIST, "AGENTS.md"), "utf8");
@@ -374,9 +416,11 @@ test("Tier 1 WebMCP + Grokbot QA fixes + Stack ZIP Builder parity", async () => 
   assert.equal(toolsJson.webmcp.readOnly, true);
   assert.equal(toolsJson.webmcp.tools.length, 7);
 
-  // 3. Worker OPTIONS preflight, direct .md CORS/charset, security.txt, Permissions-Policy tools=(self)
+  // 3. Worker CSP connect-src 'self' (Lighthouse 13.7 fetch fix), clean Permissions-Policy, OPTIONS, direct .md CORS/charset, security.txt
   const mod = await import("../src/worker.ts");
   const worker = mod.default;
+  assert.match(mod.STRICT_CSP, /connect-src 'self' https:\/\/cloudflareinsights\.com/);
+
   const mockEnv = {
     ASSETS: {
       async fetch(req) {
@@ -397,7 +441,7 @@ test("Tier 1 WebMCP + Grokbot QA fixes + Stack ZIP Builder parity", async () => 
   assert.equal(rDirectMd.status, 200);
   assert.equal(rDirectMd.headers.get("content-type"), "text/markdown; charset=utf-8");
   assert.equal(rDirectMd.headers.get("access-control-allow-origin"), "*");
-  assert.match(rDirectMd.headers.get("permissions-policy") || "", /tools=\(self\)/);
+  assert.equal((rDirectMd.headers.get("permissions-policy") || "").includes("tools="), false, "Must not emit unrecognized tools= Permissions-Policy warning in Chrome");
 
   const rSec = await worker.fetch(new Request("https://agenticresources.dev/.well-known/security.txt"), mockEnv);
   assert.equal(rSec.status, 200);
