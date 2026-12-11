@@ -217,3 +217,11 @@ table.res-table th {
   border: 1px solid rgba(217, 179, 106, 0.45); background: var(--warn-dim); color: var(--ink);
   font-size: 13.5px;
 }
+
+/* Below-the-fold Fix-It Field Guides */
+.ref-guide p { color: var(--ink-2); margin: 8px 0 0; }
+.ref-list { margin: 10px 0 0; padding-left: 18px; color: var(--ink-2); }
+.ref-list li { margin-bottom: 8px; }
+.ref-list strong { color: var(--ink); }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.ref-guide pre.code-out { margin-top: 10px; }

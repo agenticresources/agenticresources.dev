@@ -284,6 +284,42 @@ const HOME_BODY = `
     </div>
   </div>
 </section>
+
+<section class="section ref-guide" id="guide-agent-ready-stack">
+  <h2>Minimal Agent-Ready Website Files Cheat Sheet</h2>
+  <p>You do not need every emerging manifest to make a website readable and verifiable by AI agents. Ship the five baseline files below first, and add MCP or A2A cards only when you actually run those endpoints.</p>
+  <div class="card mt-14 table-wrap">
+    <table class="res-table">
+      <thead>
+        <tr><th>File / Signal</th><th>Recommended Content-Type</th><th>Purpose &amp; When to Ship</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>/.well-known/ard.json</code></td><td><code>application/ard+json</code></td><td>Agentic Resource Discovery (ARD v0.91) manifest audited by Lighthouse 13.7 (advertise via <code>Link: &lt;/.well-known/ard.json&gt;; rel="ard"</code>).</td></tr>
+        <tr><td><code>/.well-known/api-catalog</code></td><td><code>application/linkset+json</code></td><td>RFC 9727 linkset (supports <code>HEAD</code>, optional <code>profile="https://www.rfc-editor.org/info/rfc9727"</code>, and <code>Link: rel="api-catalog"</code>) listing your machine APIs and docs.</td></tr>
+        <tr><td><code>/llms.txt</code></td><td><code>text/markdown</code></td><td>Curated Markdown index (<code>llmstxt.org</code> requires an <code># H1</code>; Lighthouse 13.7's <code>llms-txt</code> audit also checks &ge; 50 chars and at least one Markdown link).</td></tr>
+        <tr><td><code>/AGENTS.md</code></td><td><code>text/markdown</code></td><td>Repo-root coding-agent convention (optionally mirrored at site root); keep lean (&le; ~1,500 tokens as a practical heuristic).</td></tr>
+        <tr><td><code>/robots.txt</code></td><td><code>text/plain</code></td><td>RFC 9309 crawler rules separating AI Search, Live User Fetchers, and Training bots — optionally paired with Cloudflare's <code>Content-Signal</code> and ARD's <code>Agentmap:</code> extensions.</td></tr>
+        <tr><td><code>/.well-known/mcp/server-card.json</code></td><td><code>application/mcp-server-card+json</code></td><td>Optional SEP-2127 MCP Server Card (Final on MCP Extensions Track) — include only if you host a live Streamable HTTP MCP server.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="grid-2 mt-14">
+    <div class="card">
+      <h3>Hosting Gotcha: Pages vs. Workers Static Assets</h3>
+      <ul class="ref-list">
+        <li><strong>Kill SPA soft-404s:</strong> Never let a catch-all rewrite return <code>HTTP 200 text/html</code> for missing <code>/.well-known/*</code> paths — Lighthouse fails that immediately as malformed JSON.</li>
+        <li><strong>Cloudflare Pages BIC (Error 1010):</strong> Per Cloudflare docs, Cloudflare Pages enforces Browser Integrity Check on its managed <code>pages.dev</code> layer even for Pages custom domains (blocking bare Python <code>urllib</code> with <code>403 1010</code>). For protocol/API origins where raw stdlib probes matter, deploy on <strong>Cloudflare Workers Static Assets</strong> with a custom domain so your zone controls <code>browser_check</code> directly.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Callable Locally via Read-Only WebMCP</h3>
+      <ul class="ref-list">
+        <li><strong>Browser agents (Chrome 149+ / Edge 150+ Origin Trial or WebMCP flag):</strong> All 7 deterministic validators and generators on this site register automatically on <code>document.modelContext</code> (with <code>navigator.modelContext</code> fallback) as read-only local tools (<code>readOnlyHint: true</code>, zero network uploads).</li>
+        <li><strong>CLI &amp; IDE agents:</strong> Connect headless coding agents via <a href="https://agenticweb.wiki/connect/">agenticweb.wiki/connect/</a> for 132+ primary-source protocol lookups and offline manifest linting.</li>
+      </ul>
+    </div>
+  </div>
+</section>
 `;
 
 const LIGHTHOUSE_BODY = `
@@ -339,6 +375,26 @@ const LIGHTHOUSE_BODY = `
     </div>
   </div>
 </section>
+
+<section class="section ref-guide" id="guide-lighthouse-errors">
+  <h2>Lighthouse 13.7 Agentic Browsing Error Decoder</h2>
+  <p>Unlike Performance or SEO (0–100 weighted scores), Lighthouse's <strong>Agentic Browsing</strong> category displays a pass fraction across applicable audits. Audits marked <code>Not Applicable</code> (such as WebMCP when you do not expose tools yet) do not penalize your score, whereas runtime <code>error</code> audits count against the denominator.</p>
+  <div class="card mt-14 table-wrap">
+    <table class="res-table">
+      <thead>
+        <tr><th>Exact Lighthouse Failure / Warning</th><th>Root Cause</th><th>Fastest Fix</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>Unexpected token '&lt;', "&lt;!doctype "... is not valid JSON</code></td><td>SPA catch-all returned <code>200 OK</code> HTML (<code>index.html</code>) for missing <code>/.well-known/ard.json</code>.</td><td>Exclude <code>/.well-known/*</code> and <code>/llms.txt</code> from rewrites and return real <code>HTTP 404</code> (see Section 2 recipes above).</td></tr>
+        <tr><td><code>ai-catalog.json schema is invalid</code> / legacy location (<code>0.9</code>)</td><td>Manifest uses legacy <code>urn:ai:</code> / <code>id</code> keys or only exists at <code>/.well-known/ai-catalog.json</code>.</td><td>Serve valid ARD v0.91 at <code>/.well-known/ard.json</code> with <code>application/ard+json</code> and <code>Link: rel="ard"</code>.</td></tr>
+        <tr><td><code>llms.txt is invalid</code></td><td>File is under 50 chars, lacks an <code># H1</code> heading, has zero Markdown links, or returned HTML.</td><td>Serve <code>text/markdown; charset=utf-8</code> with an <code># H1</code> and at least one <code>[Title](https://...)</code> link, or return <code>404</code>.</td></tr>
+        <tr><td>CSP blocks Lighthouse fetch of <code>/llms.txt</code> or <code>ard.json</code></td><td>Strict <code>Content-Security-Policy</code> omits <code>'self'</code> in <code>connect-src</code> (or <code>default-src</code> when <code>connect-src</code> is absent), blocking the in-page audit fetch.</td><td>Allow same-origin reads via <code>connect-src 'self'</code> while keeping third-party egress locked down.</td></tr>
+        <tr><td><code>ard-schema</code> scores <code>0.9</code> instead of <code>1.0</code></td><td>Missing <code>representativeQueries</code> (2–5 recommended), unrecognized media type like <code>text/html</code>, or broken advertised link.</td><td>Use ARD-recognized media types (<code>application/json</code>, <code>application/mcp-server-card+json</code>, <code>application/openapi+json</code>) and 2–5 queries per entry.</td></tr>
+        <tr><td><code>Unknown directive Agentmap</code> in <code>robots-txt</code></td><td>Older Lighthouse (&lt; 13.7.0) flagged non-RFC 9309 directives like <code>Agentmap:</code> (and custom extensions like <code>Content-Signal:</code>) as SEO errors.</td><td>Upgrade to Lighthouse 13.7.0+ (released Dec 2, 2026, adding <code>Agentmap:</code> support) or advertise ARD via the HTTP <code>Link: rel="ard"</code> header.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
 `;
 
 const ROBOTS_BODY = `
@@ -384,6 +440,30 @@ const ROBOTS_BODY = `
     </div>
     <div class="card">
       <pre class="code-out" id="rb-gen-out"></pre>
+    </div>
+  </div>
+</section>
+
+<section class="section ref-guide" id="guide-robots-ai">
+  <h2>AI Crawler Policy &amp; Cloudflare Trap Guide</h2>
+  <p>Most accidental AI search de-indexing happens because site owners block training bots with broad wildcards, leave WAF "Block AI bots" rules enabled, or overlook Cloudflare's auto-prepended managed <code>robots.txt</code> block.</p>
+  <div class="grid-2 mt-14">
+    <div class="card">
+      <h3>Separate the 3 AI Bot Roles</h3>
+      <ul class="ref-list">
+        <li><strong>Search &amp; AI Citations:</strong> <code>OAI-SearchBot</code>, <code>Claude-SearchBot</code>, <code>PerplexityBot</code>, <code>Meta-WebIndexer</code>, plus core search crawlers <code>Googlebot</code>, <code>Bingbot</code>, and <code>Applebot</code> (blocking <code>Googlebot</code>/<code>Bingbot</code> removes you from classic search as well as AI answers).</li>
+        <li><strong>Live User Fetchers:</strong> <code>ChatGPT-User</code>, <code>Claude-User</code>, <code>Perplexity-User</code>, <code>Meta-ExternalFetcher</code>. Triggered when a human pastes your link into chat; some explicitly document bypassing <code>robots.txt</code>, so enforce real access control at auth/WAF.</li>
+        <li><strong>Model Training Crawlers:</strong> <code>GPTBot</code>, <code>ClaudeBot</code>, <code>Meta-ExternalAgent</code>, <code>Google-Extended</code> (also covers Gemini Apps grounding), <code>Applebot-Extended</code>, <code>CCBot</code>, and <code>Bytespider</code> (widely reported to ignore <code>robots.txt</code>). You can disallow training crawlers while keeping AI Search allowed.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>4 Common RFC 9309 &amp; Edge Gotchas</h3>
+      <ul class="ref-list">
+        <li><strong><code># BEGIN Cloudflare Managed content</code>:</strong> Cloudflare's Managed <code>robots.txt</code> toggle prepends <code>Disallow: /</code> stanzas (primarily targeting AI training bots). Under strict RFC 9309 group merging an equal-length <code>Allow: /</code> wins, but non-RFC first-match parsers — or files without explicit per-bot allows — will block those bots. Turn off <strong>Managed robots.txt</strong> in Cloudflare's Bots / AI Crawl Control settings if you manage your own file.</li>
+        <li><strong>Exact token matching:</strong> Under RFC 9309, <code>User-agent: Claude</code> does <em>not</em> match <code>ClaudeBot</code> or <code>Claude-SearchBot</code> — name each product token explicitly.</li>
+        <li><strong><code>Content-Signal</code> preferences:</strong> Cloudflare's <code>Content-Signal: search=yes, ai-input=yes, ai-train=no</code> (supported in <code>robots.txt</code> and preserved as an HTTP header by Cloudflare Markdown for Agents; distinct from IETF AIPREF's <code>Content-Usage</code>) is an advisory preference signal with no technical enforcement on its own.</li>
+        <li><strong>Always-allowed path &amp; size cap:</strong> Per RFC 9309, <code>/robots.txt</code> itself is always fetchable even under <code>Disallow: /</code>, and crawlers may truncate files beyond <code>500 KiB</code>.</li>
+      </ul>
     </div>
   </div>
 </section>
@@ -446,6 +526,41 @@ curl -sS https://YOUR-MCP-HOST/.well-known/oauth-protected-resource/mcp</pre>
     </div>
   </div>
 </section>
+
+<section class="section ref-guide" id="guide-mcp-oauth">
+  <h2>MCP OAuth 2.1 &amp; RFC 9728 Troubleshooting Checklist</h2>
+  <p>Authorization is optional in MCP (public read-only servers need no auth, and local <code>stdio</code> servers do not use OAuth). Protected remote Streamable HTTP MCP servers act as OAuth 2.1 Resource Servers: verify the discovery chain in order — <code>401 WWW-Authenticate</code> (optional <code>resource_metadata</code> pointer, falling back to well-known PRM since <code>2025-11-25</code>) &rarr; <code>/.well-known/oauth-protected-resource</code> &rarr; Authorization Server metadata (RFC 8414 or OIDC <code>/.well-known/openid-configuration</code>).</p>
+  <div class="grid-2 mt-14">
+    <div class="card">
+      <h3>5 Production Failure Modes (and Fixes)</h3>
+      <ul class="ref-list">
+        <li><strong>Path-scoped RFC 9728 URL mismatch:</strong> If your MCP server lives at <code>https://api.example.com/v1/mcp</code>, clients check <code>/.well-known/oauth-protected-resource/v1/mcp</code> (preserving any query string). Serve metadata there (plus CORS if browser clients connect) and point <code>resource_metadata="..."</code> to that exact HTTPS URL.</li>
+        <li><strong>IdP rejects Dynamic Client Registration (DCR):</strong> Enterprise IdPs (Okta, Entra ID) rarely allow open RFC 7591 <code>/register</code> — and generally do not natively implement CIMD yet either. Per MCP's onboarding order, use pre-registered client IDs on legacy IdPs, or put a CIMD-capable authorization server/gateway in front advertising SEP-991 <code>client_id_metadata_document_supported: true</code>.</li>
+        <li><strong><code>resource</code> / <code>aud</code> trailing-slash mismatch:</strong> Per RFC 9728 &sect;3.3, clients verify that PRM <code>resource</code> matches the MCP URL they connected to, and the resource server validates RFC 8707 audience (<code>aud</code>) on incoming tokens — keep <code>resource</code> canonical (no stray trailing slashes or <code>#fragments</code>).</li>
+        <li><strong>RFC 8414, OIDC &amp; RFC 9207 issuer errors:</strong> <code>issuer</code> must be clean HTTPS with zero query/fragment (and match the auth response <code>iss</code> byte-for-byte when <code>authorization_response_iss_parameter_supported</code> is set). MCP OAuth 2.1 also requires <code>code</code> in <code>response_types_supported</code> and <code>S256</code> PKCE; check issuer path-insertion and OIDC <code>openid-configuration</code> fallback for IdPs like Entra ID.</li>
+        <li><strong><code>403 insufficient_scope</code> step-up loop:</strong> Under MCP OAuth (<code>2025-11-25</code> / <code>2026-07-28</code>), return <code>WWW-Authenticate: Bearer error="insufficient_scope", scope="..."</code> naming the missing scopes so clients re-authorize with the union of scopes.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>3-Step Terminal Verification</h3>
+      <p class="small">Test with <code>POST</code> (not <code>HEAD</code>, which many Streamable HTTP MCP servers reject with <code>405</code> before checking auth):</p>
+      <pre class="code-out"># 1. Send POST initialize and inspect 401 WWW-Authenticate header
+curl -sS -i -X POST https://mcp.example.com/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}' \
+  | grep -iE '^(HTTP/|www-authenticate:)'
+
+# 2. Fetch RFC 9728 Protected Resource Metadata (200 JSON)
+curl -sS https://mcp.example.com/.well-known/oauth-protected-resource/mcp
+
+# 3. Fetch Auth Server metadata (RFC 8414 or OIDC fallback for Entra ID)
+curl -sS https://auth.example.com/.well-known/oauth-authorization-server
+curl -sS https://auth.example.com/.well-known/openid-configuration</pre>
+      <p class="small mt-12">Deep protocol reference &amp; gateway matrices: <a href="https://agenticweb.wiki/protocols/oauth-cimd/">agenticweb.wiki/protocols/oauth-cimd/</a>.</p>
+    </div>
+  </div>
+</section>
 `;
 
 const AGENTS_MD_BODY = `
@@ -502,6 +617,30 @@ const AGENTS_MD_BODY = `
     </div>
   </div>
 </section>
+
+<section class="section ref-guide" id="guide-agents-md">
+  <h2>Keeping <code>AGENTS.md</code>, <code>CLAUDE.md</code> &amp; <code>SKILL.md</code> Lean &amp; Safe</h2>
+  <p>Root instruction files are loaded into session context at startup and carried across turns. As a practical budget heuristic, once a root file grows past ~1,500 tokens (~150 lines) or ~50–60 bullet rules, models burn context upfront and reliability on middle directives drops.</p>
+  <div class="grid-2 mt-14">
+    <div class="card">
+      <h3>What Belongs Where (Progressive Disclosure)</h3>
+      <ul class="ref-list">
+        <li><strong>Move mechanical style rules to hooks &amp; linters:</strong> Indentation, quotes, trailing commas, unused vars, and <code>npm test</code> gates belong in Prettier, Ruff, ESLint, or git pre-commit hooks — not repeated in prose.</li>
+        <li><strong>Keep root <code>AGENTS.md</code> / <code>CLAUDE.md</code> architectural:</strong> Build commands, directory map, hard safety invariants, and pointers to task-specific <code>SKILL.md</code> files loaded only on demand.</li>
+        <li><strong>Scan untrusted repo instructions:</strong> Hidden zero-width/bidi Unicode characters, HTML comment overrides, and parent-directory escapes like <code>cd ../.ssh</code> or <code>../../../.env</code> are common prompt-injection vectors.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Exact <code>SKILL.md</code> Frontmatter Rules (agentskills.io)</h3>
+      <ul class="ref-list">
+        <li><strong>Delimiter at byte 0:</strong> Must start immediately with <code>---</code> (no leading blank lines) and close with <code>---</code> before the Markdown body.</li>
+        <li><strong><code>name</code>:</strong> 1–64 chars, lowercase alphanumeric + single hyphens only — no leading/trailing hyphens (<code>pdf-</code>), no consecutive hyphens (<code>pdf--processing</code>), and must match the parent directory name.</li>
+        <li><strong><code>description</code> &amp; <code>compatibility</code>:</strong> Required <code>description</code> &le; 1,024 chars (loaded upfront so agents decide when to activate the skill); optional <code>compatibility</code> &le; 500 chars.</li>
+        <li><strong>Body budget:</strong> Keep <code>SKILL.md</code> &le; 500 lines / ~5,000 tokens and put large schemas or examples in sibling reference files.</li>
+      </ul>
+    </div>
+  </div>
+</section>
 `;
 
 const ARD_BODY = `
@@ -546,6 +685,53 @@ const ARD_BODY = `
     </div>
     <div class="card">
       <pre class="code-out" id="ard-mig-out"></pre>
+    </div>
+  </div>
+</section>
+
+<section class="section ref-guide" id="guide-ard-reference">
+  <h2>Agentic Resource Discovery (ARD v0.91) Quick Reference</h2>
+  <p><strong>Agentic Resource Discovery (ARD v0.91)</strong> defines a manifest at <code>/.well-known/ard.json</code> so Lighthouse 13.7, agent catalogs, and discovery registries can locate your site's MCP servers, A2A agents, and machine-readable APIs without scraping HTML.</p>
+  <div class="grid-2 mt-14">
+    <div class="card">
+      <h3>Required Fields &amp; Lighthouse Score <code>1.0</code> Rules</h3>
+      <ul class="ref-list">
+        <li><strong>Top-level structure:</strong> ARD v0.91 requires a root <code>entries</code> array. Top-level <code>host</code> and <code>specVersion: "1.0"</code> are ignored by ARD v0.91 (zero Lighthouse penalty) and are optional unless you also want dual AI Catalog 1.0 compatibility.</li>
+        <li><strong>Exact path &amp; headers:</strong> Serve <code>/.well-known/ard.json</code> with <code>Content-Type: application/ard+json; charset=utf-8</code> and <code>Access-Control-Allow-Origin: *</code>, and advertise <code>Link: &lt;/.well-known/ard.json&gt;; rel="ard"</code>. (Adding <code>Agentmap:</code> to <code>robots.txt</code> is supported in Lighthouse 13.7.0+, but triggers an SEO warning in older Lighthouse.)</li>
+        <li><strong>Domain-anchored <code>identifier</code>:</strong> Every entry must use <code>urn:air:&lt;publisher&gt;:&lt;name&gt;[:&lt;kind&gt;]</code> (legacy <code>urn:ai:</code> or <code>id</code> fails validation).</li>
+        <li><strong>Value-or-Reference rule:</strong> Provide <em>either</em> <code>url</code> (RFC 3986 URI) <em>or</em> inline <code>data</code> (JSON object) — never both and never neither.</li>
+        <li><strong>Media type &amp; queries (score <code>1.0</code> vs. <code>0.9</code>):</strong> Use ARD-recognized media types (<code>application/mcp-server-card+json</code>, <code>application/json</code>, <code>application/openapi+json</code>) and 2–5 <code>representativeQueries</code> per entry. Using <code>text/html</code> or omitting queries drops Lighthouse from <code>1.0</code> to <code>0.9</code>.</li>
+        <li><strong>If you have no agent tools yet:</strong> Either return a real <code>HTTP 404</code> (Lighthouse marks <code>ard-schema</code> as <code>Not Applicable</code> with zero penalty) or serve a minimal <code>{"entries": []}</code> manifest.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Minimal Valid <code>/.well-known/ard.json</code> Examples</h3>
+      <label class="field-label">1. Active MCP Entry (ARD v0.91 + Optional Dual AI Catalog 1.0 Header; Scores 1.0)</label>
+      <pre class="code-out">{
+  "specVersion": "1.0",
+  "host": {
+    "displayName": "Acme API",
+    "identifier": "did:web:acme.dev",
+    "documentationUrl": "https://acme.dev/"
+  },
+  "entries": [
+    {
+      "@context": "https://agenticresourcediscovery.org/context/v1",
+      "identifier": "urn:air:acme.dev:server:mcp",
+      "displayName": "Acme MCP Server",
+      "type": "application/mcp-server-card+json",
+      "url": "https://acme.dev/.well-known/mcp/server-card.json",
+      "representativeQueries": [
+        "Connect to Acme API over MCP",
+        "List available Acme tools for AI agents"
+      ]
+    }
+  ]
+}</pre>
+      <label class="field-label">2. Minimal Empty ARD v0.91 Manifest (Or Return Real HTTP 404)</label>
+      <pre class="code-out">{
+  "entries": []
+}</pre>
     </div>
   </div>
 </section>
@@ -619,7 +805,7 @@ const PAGES = [
     title: "ARD v0.91 Validator & Migrator — Agentic Resources",
     description: "Validate /.well-known/ard.json with Chrome Lighthouse 13.7 parity and migrate legacy ai-catalog.json files locally.",
     eyebrow: "ARD v0.91 · IETF DAWN · application/ard+json",
-    heading: "ARD v0.91 Validator & ai-catalog.json Migrator",
+    heading: "Agentic Resource Discovery (ARD v0.91) Validator & Migrator",
     lede: "Validate domain-anchored urn:air: identifiers, media types, and representativeQueries with Lighthouse parity—or upgrade legacy ai-catalog.json files while preserving custom fields.",
     bodyHtml: ARD_BODY,
     specLink: "https://agenticweb.wiki/protocols/ard/",
