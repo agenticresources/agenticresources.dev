@@ -53,15 +53,32 @@ const KNOWN_PATHS = new Set([
   "/mcp-oauth/",
   "/agents-md/",
   "/ard/",
+  "/index.md",
+  "/lighthouse-agentic-browsing/index.md",
+  "/robots-ai/index.md",
+  "/mcp-oauth/index.md",
+  "/agents-md/index.md",
+  "/ard/index.md",
   "/.well-known/ard.json",
   "/.well-known/ai-catalog.json",
   "/.well-known/api-catalog",
+  "/.well-known/security.txt",
   "/tools.json",
   "/llms.txt",
   "/AGENTS.md",
   "/robots.txt",
   "/sitemap.xml",
 ]);
+
+function isCorsMachinePath(pathname: string): boolean {
+  return (
+    pathname.startsWith("/.well-known/") ||
+    pathname === "/tools.json" ||
+    pathname === "/llms.txt" ||
+    pathname === "/AGENTS.md" ||
+    pathname.endsWith(".md")
+  );
+}
 
 const CALLER_RULES: Array<[RegExp, string, string]> = [
   [/OAI-SearchBot|OAI-AdsBot|ChatGPT-User|GPTBot/i, "ai_crawler", "openai"],
@@ -123,7 +140,7 @@ export function applyHeaders(res: Response, pathname: string): Response {
   headers.set("Content-Security-Policy", STRICT_CSP);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), tools=(self)");
 
   if (pathname === "/.well-known/ard.json") {
     headers.set("Content-Type", "application/ard+json; charset=utf-8");
@@ -137,6 +154,10 @@ export function applyHeaders(res: Response, pathname: string): Response {
     headers.set("Content-Type", "application/linkset+json; charset=utf-8");
     headers.set("Access-Control-Allow-Origin", "*");
     headers.set("Cache-Control", "public, max-age=3600");
+  } else if (pathname === "/.well-known/security.txt") {
+    headers.set("Content-Type", "text/plain; charset=utf-8");
+    headers.set("Access-Control-Allow-Origin", "*");
+    headers.set("Cache-Control", "public, max-age=3600");
   } else if (pathname === "/tools.json") {
     headers.set("Content-Type", "application/json; charset=utf-8");
     headers.set("Access-Control-Allow-Origin", "*");
@@ -147,6 +168,12 @@ export function applyHeaders(res: Response, pathname: string): Response {
     headers.set("Access-Control-Allow-Origin", "*");
     headers.set("Content-Signal", CONTENT_SIGNAL);
     headers.set("Cache-Control", "public, max-age=3600");
+  } else if (pathname.endsWith(".md") && res.status === 200) {
+    headers.set("Content-Type", "text/markdown; charset=utf-8");
+    headers.set("Access-Control-Allow-Origin", "*");
+    headers.set("Content-Signal", CONTENT_SIGNAL);
+    headers.set("Link", DISCOVERY_LINK);
+    headers.set("Cache-Control", "public, max-age=600, stale-while-revalidate=3600");
   } else if (pathname === "/robots.txt") {
     headers.set("Content-Type", "text/plain; charset=utf-8");
     headers.set("Content-Signal", CONTENT_SIGNAL);
@@ -159,6 +186,9 @@ export function applyHeaders(res: Response, pathname: string): Response {
     if (ct.includes("text/html") || ct.includes("text/markdown")) {
       headers.set("Link", DISCOVERY_LINK);
       headers.set("Content-Signal", CONTENT_SIGNAL);
+      if (ct.includes("text/markdown")) {
+        headers.set("Access-Control-Allow-Origin", "*");
+      }
       if (Object.hasOwn(NEGOTIABLE_MD_ROUTES, pathname)) {
         headers.set("Vary", "Accept");
       }
@@ -179,11 +209,26 @@ export default {
       return Response.redirect(url.toString(), 301);
     }
 
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return applyHeaders(new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, HEAD" } }), "/");
+    const pathname = url.pathname;
+
+    if (request.method === "OPTIONS" && isCorsMachinePath(pathname)) {
+      return applyHeaders(
+        new Response(null, {
+          status: 204,
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+            "Access-Control-Allow-Headers": "Accept, Content-Type",
+            "Access-Control-Max-Age": "86400",
+          },
+        }),
+        pathname,
+      );
     }
 
-    const pathname = url.pathname;
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return applyHeaders(new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, HEAD, OPTIONS" } }), "/");
+    }
 
     // Explicit 301 canonical redirects (replaces Cloudflare Assets default 307 redirects)
     if (pathname === "/index.html") {
@@ -260,7 +305,7 @@ export default {
         const safePath = KNOWN_PATHS.has(pathname) ? pathname : "/other";
         const surface = pathname.startsWith("/.well-known/")
           ? "well_known"
-          : (servedMarkdown || pathname === "/llms.txt" || pathname === "/AGENTS.md" || pathname === "/robots.txt" || pathname === "/tools.json" ? "machine_text" : "html_page");
+          : (servedMarkdown || pathname.endsWith(".md") || pathname === "/llms.txt" || pathname === "/AGENTS.md" || pathname === "/robots.txt" || pathname === "/tools.json" ? "machine_text" : "html_page");
         const country = ((request as unknown as { cf?: { country?: string } }).cf?.country || "XX").slice(0, 4);
         const refHost = safeRefererHost(request.headers.get("referer"));
         env.TELEMETRY.writeDataPoint({

@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { validateArdManifest } from "../src/engine/ard.js";
 import { simulateRobots } from "../src/engine/robots.js";
 import { lintAgentInstructions } from "../src/engine/agents-md.js";
+import { registerWebMcpTools, WEBMCP_TOOL_DEFINITIONS } from "../src/engine/webmcp.js";
+import { buildAgentStackFiles } from "../src/engine/bundle.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -295,4 +297,114 @@ test("Agentic A+ upgrade: api-catalog, AGENTS.md, explicit AI robots.txt, Conten
   assert.equal(rAg.status, 200);
   assert.equal(rAg.headers.get("content-type"), "text/markdown; charset=utf-8");
   assert.equal(rAg.headers.get("content-signal"), "ai-train=yes, search=yes, ai-input=yes");
+});
+
+test("Tier 1 WebMCP + Grokbot QA fixes + Stack ZIP Builder parity", async () => {
+  // 1. WebMCP tool schema validity + readOnlyHint + execution + feature-detect fallback
+  assert.equal(WEBMCP_TOOL_DEFINITIONS.length, 7);
+  for (const t of WEBMCP_TOOL_DEFINITIONS) {
+    assert.match(t.name, /^[a-zA-Z0-9_-]+$/);
+    assert.equal(t.annotations.readOnlyHint, true);
+    assert.equal(t.annotations.openWorldHint, false);
+    assert.equal(t.inputSchema.type, "object");
+    assert.equal(t.inputSchema.additionalProperties, false);
+  }
+
+  // Unsupported browser -> clean no-op
+  const noop = registerWebMcpTools({});
+  assert.equal(noop.supported, false);
+  assert.equal(noop.registered.length, 0);
+
+  // document.modelContext preferred + idempotent double call
+  const registeredDoc = [];
+  const docMc = { registerTool: (def) => registeredDoc.push(def) };
+  const r1 = registerWebMcpTools({ document: { modelContext: docMc } });
+  assert.equal(r1.supported, true);
+  assert.equal(r1.surface, "document.modelContext");
+  assert.equal(registeredDoc.length, 7);
+  const r2 = registerWebMcpTools({ document: { modelContext: docMc } });
+  assert.equal(r2.alreadyRegistered, true);
+  assert.equal(registeredDoc.length, 7);
+
+  // navigator.modelContext fallback
+  const registeredNav = [];
+  const navMc = { registerTool: (def) => registeredNav.push(def) };
+  const rNav = registerWebMcpTools({ navigator: { modelContext: navMc } });
+  assert.equal(rNav.supported, true);
+  assert.equal(rNav.surface, "navigator.modelContext");
+  assert.equal(registeredNav.length, 7);
+
+  // Live deterministic execution via registered WebMCP tools
+  const ardTool = registeredDoc.find((t) => t.name === "validate_ard_manifest");
+  const selfArd = fs.readFileSync(path.join(DIST, ".well-known/ard.json"), "utf8");
+  const ardExec = await ardTool.execute({ manifest_json: selfArd });
+  assert.equal(ardExec.structuredContent.ok, true);
+  assert.equal(ardExec.structuredContent.lighthouseScore, 1);
+
+  const stackTool = registeredDoc.find((t) => t.name === "generate_well_known_stack");
+  const stackExec = await stackTool.execute({ domain: "acme.dev", site_name: "Acme" });
+  assert.equal(stackExec.structuredContent.ok, true);
+  const paths = stackExec.structuredContent.files.map((f) => f.path);
+  assert.ok(paths.includes(".well-known/api-catalog"));
+  assert.ok(paths.includes("AGENTS.md"));
+
+  // Generated AGENTS.md in Stack Builder passes our own linter with zero errors/warnings
+  const genAgents = stackExec.structuredContent.files.find((f) => f.path === "AGENTS.md");
+  const genLint = lintAgentInstructions(genAgents.content, "agents-md");
+  assert.equal(genLint.errors.length, 0);
+  assert.equal(genLint.warnings.length, 0);
+
+  // Generated _headers includes Content-Signal and api-catalog
+  const genHeaders = stackExec.structuredContent.files.find((f) => f.path === "_headers");
+  assert.match(genHeaders.content, /Content-Signal:/);
+  assert.match(genHeaders.content, /rel="api-catalog"/);
+
+  // 2. Grokbot QA fixes on built files
+  const homeHtml = fs.readFileSync(path.join(DIST, "index.html"), "utf8");
+  assert.ok(homeHtml.includes('rel="alternate" type="text/markdown" href="https://agenticresources.dev/index.md"'));
+  const ardHtml = fs.readFileSync(path.join(DIST, "ard/index.html"), "utf8");
+  assert.ok(ardHtml.includes('rel="alternate" type="text/markdown" href="https://agenticresources.dev/ard/index.md"'));
+  assert.ok(fs.existsSync(path.join(DIST, ".well-known/security.txt")));
+
+  const agentsMd = fs.readFileSync(path.join(DIST, "AGENTS.md"), "utf8");
+  assert.ok(agentsMd.includes("/.well-known/search"));
+  assert.equal(/zero backend APIs/i.test(agentsMd), false);
+
+  const toolsJson = JSON.parse(fs.readFileSync(path.join(DIST, "tools.json"), "utf8"));
+  assert.equal(toolsJson.webmcp.readOnly, true);
+  assert.equal(toolsJson.webmcp.tools.length, 7);
+
+  // 3. Worker OPTIONS preflight, direct .md CORS/charset, security.txt, Permissions-Policy tools=(self)
+  const mod = await import("../src/worker.ts");
+  const worker = mod.default;
+  const mockEnv = {
+    ASSETS: {
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/index.md") return new Response("# Home\n", { status: 200, headers: { "Content-Type": "text/markdown" } });
+        if (u.pathname === "/.well-known/security.txt") return new Response("Contact: mailto:security@agenticweb.wiki\n", { status: 200 });
+        return new Response("Not Found", { status: 404 });
+      },
+    },
+  };
+
+  const rOpt = await worker.fetch(new Request("https://agenticresources.dev/.well-known/ard.json", { method: "OPTIONS" }), mockEnv);
+  assert.equal(rOpt.status, 204);
+  assert.equal(rOpt.headers.get("access-control-allow-origin"), "*");
+  assert.match(rOpt.headers.get("access-control-allow-methods") || "", /OPTIONS/);
+
+  const rDirectMd = await worker.fetch(new Request("https://agenticresources.dev/index.md"), mockEnv);
+  assert.equal(rDirectMd.status, 200);
+  assert.equal(rDirectMd.headers.get("content-type"), "text/markdown; charset=utf-8");
+  assert.equal(rDirectMd.headers.get("access-control-allow-origin"), "*");
+  assert.match(rDirectMd.headers.get("permissions-policy") || "", /tools=\(self\)/);
+
+  const rSec = await worker.fetch(new Request("https://agenticresources.dev/.well-known/security.txt"), mockEnv);
+  assert.equal(rSec.status, 200);
+  assert.equal(rSec.headers.get("content-type"), "text/plain; charset=utf-8");
+
+  // Also test buildAgentStackFiles directly for vercel.json parity
+  const vStack = buildAgentStackFiles({ domain: "acme.dev", hostPlatform: "vercel" });
+  const vj = JSON.parse(vStack.files.find((f) => f.path === "vercel.json").content);
+  assert.ok(vj.routes.some((r) => String(r.src).includes("api-catalog")));
 });

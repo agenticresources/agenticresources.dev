@@ -159,6 +159,44 @@ export function buildAgentStackFiles({
     ],
   }, null, 2) + "\n";
 
+  const contentSignalValue = `search=yes, ai-input=yes, ai-train=${allowTraining ? "yes" : "no"}`;
+
+  const apiCatalogJson = JSON.stringify({
+    linkset: [
+      {
+        anchor: hasMcp ? validMcp : `https://${dom}/llms.txt`,
+        "service-desc": [
+          hasMcp
+            ? { href: `https://${dom}/.well-known/mcp/server-card.json`, type: "application/mcp-server-card+json" }
+            : { href: `https://${dom}/llms.txt`, type: "text/markdown" },
+        ],
+        "service-doc": [
+          { href: `https://${dom}/llms.txt`, type: "text/markdown" },
+        ],
+        ...(ardEntries.length > 0
+          ? { describedby: [{ href: `https://${dom}/.well-known/ard.json`, type: "application/ard+json" }] }
+          : {}),
+      },
+    ],
+  }, null, 2) + "\n";
+
+  const agentsMd = [
+    `# ${name} — Agent Instructions`,
+    "",
+    "## Scope",
+    `- ${desc}`,
+    `- Primary domain: https://${dom}/`,
+    "",
+    "## Discovery & Machine Endpoints",
+    ...(ardEntries.length > 0 ? [`- ARD manifest: https://${dom}/.well-known/ard.json`] : []),
+    `- RFC 9727 API catalog: https://${dom}/.well-known/api-catalog`,
+    ...(hasMcp ? [`- MCP server card: https://${dom}/.well-known/mcp/server-card.json (${validMcp})`] : []),
+    ...(hasA2a ? [`- A2A agent card: https://${dom}/.well-known/agent-card.json`] : []),
+    `- Markdown index: https://${dom}/llms.txt`,
+    `- Crawler policy: https://${dom}/robots.txt (Content-Signal: ${contentSignalValue})`,
+    "",
+  ].join("\n");
+
   const llmsTxt = [
     `# ${name}`,
     "",
@@ -166,8 +204,10 @@ export function buildAgentStackFiles({
     "",
     "## Agent Discovery & Endpoints",
     ...(ardEntries.length > 0 ? [`- [ARD Manifest](https://${dom}/.well-known/ard.json): Machine-readable Agentic Resource Discovery catalog`] : []),
+    `- [RFC 9727 API Catalog](https://${dom}/.well-known/api-catalog): Linkset catalog for machine endpoints`,
     ...(hasMcp ? [`- [MCP Server Card](https://${dom}/.well-known/mcp/server-card.json): SEP-2127 Model Context Protocol card (${validMcp})`] : []),
     ...(hasA2a ? [`- [A2A Agent Card](https://${dom}/.well-known/agent-card.json): Agent2Agent v1.0 descriptor`] : []),
+    `- [Agent Instructions (AGENTS.md)](https://${dom}/AGENTS.md): Concise machine orientation for coding agents`,
     `- [Robots & AI Crawler Policy](https://${dom}/robots.txt): Crawler permissions and Content-Signal`,
     "",
   ].join("\n");
@@ -182,6 +222,11 @@ export function buildAgentStackFiles({
     includeSitemap: true,
   });
 
+  const linkHeaderVal = [
+    ...(ardEntries.length > 0 ? ['</.well-known/ard.json>; rel="ard"; type="application/ard+json"'] : []),
+    '</.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json"',
+  ].join(", ");
+
   const headersFile = hostPlatform === "vercel"
     ? {
         path: "vercel.json",
@@ -194,6 +239,11 @@ export function buildAgentStackFiles({
                   continue: true,
                 }]
               : []),
+            {
+              src: "^/\\.well-known/api-catalog$",
+              headers: { "Content-Type": "application/linkset+json; charset=utf-8", "Access-Control-Allow-Origin": "*" },
+              continue: true,
+            },
             ...(hasMcp
               ? [{
                   src: "^/\\.well-known/mcp/server-card\\.json$",
@@ -202,29 +252,31 @@ export function buildAgentStackFiles({
                 }]
               : []),
             {
-              src: "^/llms\\.txt$",
-              headers: { "Content-Type": "text/markdown; charset=utf-8" },
+              src: "^/(?:llms\\.txt|AGENTS\\.md)$",
+              headers: { "Content-Type": "text/markdown; charset=utf-8", "Content-Signal": contentSignalValue, "Access-Control-Allow-Origin": "*" },
               continue: true,
             },
             { handle: "filesystem" },
-            { src: "^/(?:\\.well-known/.*|llms\\.txt|robots\\.txt|sitemap\\.xml)$", status: 404 },
+            { src: "^/(?:\\.well-known/.*|llms\\.txt|AGENTS\\.md|robots\\.txt|sitemap\\.xml)$", status: 404 },
           ],
         }, null, 2) + "\n",
       }
     : {
         path: "_headers",
         content: [
+          `/*\n  Link: ${linkHeaderVal}\n  Content-Signal: ${contentSignalValue}`,
           ...(ardEntries.length > 0
             ? [
-                `/*\n  Link: </.well-known/ard.json>; rel="ard"`,
                 `/.well-known/ard.json\n  Content-Type: application/ard+json; charset=utf-8\n  Access-Control-Allow-Origin: *`,
                 `/.well-known/ai-catalog.json\n  Content-Type: application/ai-catalog+json; charset=utf-8\n  Access-Control-Allow-Origin: *`,
               ]
             : []),
+          `/.well-known/api-catalog\n  Content-Type: application/linkset+json; charset=utf-8\n  Access-Control-Allow-Origin: *`,
           ...(hasMcp
             ? [`/.well-known/mcp/server-card.json\n  Content-Type: application/mcp-server-card+json; charset=utf-8\n  Access-Control-Allow-Origin: *`]
             : []),
-          `/llms.txt\n  Content-Type: text/markdown; charset=utf-8`,
+          `/llms.txt\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *`,
+          `/AGENTS.md\n  Content-Type: text/markdown; charset=utf-8\n  Access-Control-Allow-Origin: *`,
         ].join("\n\n") + "\n",
       };
 
@@ -235,9 +287,11 @@ export function buildAgentStackFiles({
           { path: ".well-known/ai-catalog.json", content: ardJson },
         ]
       : []),
+    { path: ".well-known/api-catalog", content: apiCatalogJson },
     ...(hasMcp ? [{ path: ".well-known/mcp/server-card.json", content: mcpCardJson }] : []),
     ...(hasA2a ? [{ path: ".well-known/agent-card.json", content: agentCardJson }] : []),
     { path: "llms.txt", content: llmsTxt },
+    { path: "AGENTS.md", content: agentsMd },
     { path: "robots.txt", content: robotsTxt },
     headersFile,
   ];

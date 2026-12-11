@@ -9,6 +9,7 @@ import { generateRfc9728Template, SAMPLE_BROKEN_MCP_OAUTH, SAMPLE_CLEAN_MCP_OAUT
 import { convertInstructionFormat, lintAgentInstructions, SAMPLE_BLOATED_AGENTS_MD } from "./engine/agents-md.js";
 import { migrateAiCatalogToArd, SAMPLE_LEGACY_AI_CATALOG, validateArdManifest } from "./engine/ard.js";
 import { buildAgentStackFiles, createZipBytes } from "./engine/bundle.js";
+import { registerWebMcpTools } from "./engine/webmcp.js";
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -506,3 +507,4 @@ initRobotsTool();
 initMcpOAuthTool();
 initAgentsMdTool();
 initArdTool();
+registerWebMcpTools();

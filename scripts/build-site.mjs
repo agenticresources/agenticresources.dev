@@ -43,8 +43,9 @@ function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function layout({ route, title, description, eyebrow, heading, lede, bodyHtml, specLink, specLabel, isErrorPage = false }) {
+function layout({ route, outFile, title, description, eyebrow, heading, lede, bodyHtml, specLink, specLabel, isErrorPage = false }) {
   const canonical = `${BASE}${route}`;
+  const mdUrl = outFile ? `${BASE}/${outFile.replace(/index\.html$/, "index.md")}` : `${BASE}/index.md`;
   const navHtml = NAV_ITEMS.map((item) => {
     const cur = item.href === route ? ' aria-current="page"' : "";
     return `<a href="${item.href}"${cur}>${esc(item.label)}</a>`;
@@ -91,7 +92,7 @@ function layout({ route, title, description, eyebrow, heading, lede, bodyHtml, s
 ${canonicalOrNoindex}
 <link rel="ard" href="${BASE}/.well-known/ard.json">
 <link rel="api-catalog" href="${BASE}/.well-known/api-catalog">
-${isErrorPage ? "" : `<link rel="alternate" type="text/markdown" href="${esc(canonical)}">`}
+${isErrorPage ? "" : `<link rel="alternate" type="text/markdown" href="${esc(mdUrl)}">`}
 <meta property="og:type" content="website">
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">
@@ -623,45 +624,68 @@ for (const p of PAGES) {
   writeOut(p.outFile, layout(p));
 }
 
-// Build clean, low-token Markdown twins for Accept: text/markdown content negotiation
+// Build rich, structured Markdown twins for both direct */index.md links and Accept: text/markdown negotiation
 const PAGE_MD_DETAILS = {
   "/": [
-    "## Available Browser-Local Tools",
-    "- [All-in-One .well-known Stack ZIP Builder](https://agenticresources.dev/#tool-bundle): Generates SEP-2127 MCP Server Cards, A2A Agent Cards, ARD manifests, `llms.txt`, `robots.txt`, and Cloudflare/Vercel headers.",
-    "- [Lighthouse Agentic Browsing Fixer](https://agenticresources.dev/lighthouse-agentic-browsing/): Parses Chrome Lighthouse 13.7 JSON reports locally and outputs SPA soft-404 fix configs.",
-    "- [AI Bot robots.txt Simulator](https://agenticresources.dev/robots-ai/): Simulates RFC 9309 precedence across 24 AI bots and generates `Content-Signal` + `Agentmap` policies.",
-    "- [MCP OAuth / RFC 9728 Debugger](https://agenticresources.dev/mcp-oauth/): Pre-flight checks OAuth 2.1 Protected Resource Metadata, RFC 8414, `WWW-Authenticate` 401/403 headers, and SEP-991 CIMD.",
-    "- [AGENTS.md & SKILL.md Bloat Linter](https://agenticresources.dev/agents-md/): Audits Latin/CJK upfront token burn, flags hook-offloadable rules, scans hidden Unicode/prompt injection, and converts formats.",
-    "- [ARD v0.91 Validator & Migrator](https://agenticresources.dev/ard/): Validates `/.well-known/ard.json` with Chrome Lighthouse 13.7 parity and migrates legacy `ai-catalog.json` manifests.",
+    "## Available Browser-Local Tools (6 Interactive Tools + 7 Read-Only WebMCP Tools)",
+    "All validators and generators execute 100% locally in your browser with zero form-data uploads and zero custom backend APIs. On WebMCP-capable browsers (`document.modelContext` / `navigator.modelContext`), every engine is registered as a read-only tool (`readOnlyHint: true`).",
+    "",
+    "1. **All-in-One `.well-known/` Stack ZIP Builder** (`https://agenticresources.dev/#tool-bundle` · WebMCP: `generate_well_known_stack`): Generates `.well-known/ard.json`, `.well-known/ai-catalog.json`, `.well-known/api-catalog`, opt-in SEP-2127 MCP Server Card, opt-in A2A Agent Card, `llms.txt`, `AGENTS.md`, `robots.txt` (`Content-Signal` + `Agentmap`), and Cloudflare `_headers` or `vercel.json` as a real ZIP with UTC DOS timestamps.",
+    "2. **Lighthouse Agentic Browsing Fixer** (`https://agenticresources.dev/lighthouse-agentic-browsing/` · WebMCP: `diagnose_lighthouse_agentic`): Parses Chrome Lighthouse 13.7 JSON reports locally across all 7 Agentic Browsing audits and generates exact SPA soft-404 fix recipes for Cloudflare, Vercel, Next.js, Netlify, Nginx, and WordPress/Apache.",
+    "3. **AI Bot `robots.txt` Simulator & Policy Builder** (`https://agenticresources.dev/robots-ai/` · WebMCP: `simulate_ai_robots_txt`): Simulates RFC 9309 longest-match precedence across 24 AI bots (Training, AI Search, and Live User Fetchers), flags silent Cloudflare Managed `robots.txt` overrides, and builds `Content-Signal` + `Agentmap` policies.",
+    "4. **MCP OAuth & RFC 9728 Debugger** (`https://agenticresources.dev/mcp-oauth/` · WebMCP: `validate_mcp_oauth_metadata`): Pre-flight checks RFC 9728 Protected Resource Metadata, RFC 8414 / OIDC Authorization Server Metadata (PKCE S256), HTTP 401/403 `WWW-Authenticate` step-up headers, and SEP-991 CIMD client documents.",
+    "5. **AGENTS.md / SKILL.md Bloat Linter & Converter** (`https://agenticresources.dev/agents-md/` · WebMCP: `lint_agent_instructions`): Measures Latin & CJK upfront context token burn, flags deterministic style rules better moved to hooks/linters, scans for hidden Unicode/prompt-injection or `../` traversal escapes, and converts between `AGENTS.md`, `CLAUDE.md`, and `SKILL.md`.",
+    "6. **ARD v0.91 Validator & `ai-catalog.json` Migrator** (`https://agenticresources.dev/ard/` · WebMCP: `validate_ard_manifest`, `migrate_ai_catalog_to_ard`): Validates `/.well-known/ard.json` with Chrome Lighthouse 13.7 scoring parity and upgrades legacy `ai-catalog.json` manifests while preserving custom fields.",
   ],
   "/lighthouse-agentic-browsing/": [
     "## What This Tool Diagnoses (Chrome Lighthouse 13.7 Agentic Browsing)",
-    "- `agent-accessibility-tree`, `cumulative-layout-shift`, `webmcp-form-coverage`, `webmcp-schema-validity`, `webmcp-registered-tools`, `llms-txt`, and `ard-schema`.",
-    "- Generates exact copy-paste SPA soft-404 and MIME-type recipes for Cloudflare Pages/Workers, Vercel, Next.js, Netlify, Nginx, and WordPress/Apache.",
-    "- Spec authority: https://agenticweb.wiki/protocols/ard/",
+    "- **WebMCP tool name:** `diagnose_lighthouse_agentic({ report_json })` (read-only).",
+    "- **Audits parsed:** `agent-accessibility-tree`, `cumulative-layout-shift`, `webmcp-form-coverage`, `webmcp-schema-validity`, `webmcp-registered-tools` (informational), `llms-txt`, and `ard-schema`.",
+    "- **Real LHR structure support:** Extracts `details.items` rows (`{ element, issue, severity }` for `ard-schema`; `{ message }` for `llms-txt`), calculates the exact scored pass fraction, and detects `200 OK` HTML SPA soft-404 traps and `429` WAF blocks.",
+    "",
+    "## Copy-Paste Soft-404 & MIME-Type Recipes Included",
+    "- **Cloudflare Pages / Workers Assets** (`_headers` + `wrangler.jsonc` `not_found_handling`)",
+    "- **Vercel** (`vercel.json` filesystem-first routing + explicit 404 rule)",
+    "- **Next.js App Router** (`next.config.mjs` headers + middleware matcher exclusion)",
+    "- **Netlify** (`netlify.toml` headers + 404 redirects before SPA fallback)",
+    "- **Nginx** (`types { }` + `default_type application/ard+json` + `try_files $uri =404`)",
+    "- **WordPress / Apache** (`.htaccess` rewrite guard + `ForceType application/ard+json`)",
+    "- **Spec authority:** https://agenticweb.wiki/protocols/ard/",
   ],
   "/robots-ai/": [
-    "## What This Tool Simulates",
-    "- RFC 9309 exact longest-match rules across 24 AI bots (Training, AI Search, and Live User Fetchers).",
-    "- Detects silent Cloudflare Managed `robots.txt` overrides and generates compliant `Content-Signal` + `Agentmap` policies.",
-    "- Spec authority: https://agenticweb.wiki/protocols/ai-crawler-tokens-robots/",
+    "## What This Tool Simulates & Generates",
+    "- **WebMCP tool name:** `simulate_ai_robots_txt({ robots_txt, path })` (read-only).",
+    "- **24 AI bots grouped by role:** AI Search (`OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot`, `Googlebot`, `Bingbot`, `Applebot`, `ExaBot`, `ParallelBot`, `Cloudflare-AI-Search`), Live User Fetchers (`ChatGPT-User`, `Claude-User`, `Perplexity-User`, `Meta-ExternalFetcher`), and AI Training (`GPTBot`, `ClaudeBot`, `Google-Extended`, `Applebot-Extended`, `CCBot`, `Bytespider`, `Amazonbot`, `Meta-ExternalAgent`, etc.).",
+    "- **Exact RFC 9309 semantics:** Exact product-token matching (`Claude` does not match `ClaudeBot`), longest-path-prefix wins, allow-beats-disallow on ties, single percent-decoding, and ReDoS-safe `O(n*m)` wildcard matching.",
+    "- **Cloudflare trap detection:** Detects `# BEGIN Cloudflare Managed content` blocks that silently override custom `robots.txt` policies.",
+    "- **Policy builder:** Generates clean `robots.txt` with `Content-Signal` directives, `Agentmap`, and `Sitemap`.",
+    "- **Spec authority:** https://agenticweb.wiki/protocols/ai-crawler-tokens-robots/",
   ],
   "/mcp-oauth/": [
-    "## What This Tool Validates",
-    "- OAuth 2.1 Protected Resource Metadata (`/.well-known/oauth-protected-resource`, RFC 9728), RFC 8414 Authorization Server Metadata, PKCE S256, 401/403 `WWW-Authenticate` step-up headers, and SEP-991 CIMD documents.",
-    "- Spec authority: https://agenticweb.wiki/protocols/oauth-cimd/",
+    "## What This Tool Validates & Generates",
+    "- **WebMCP tool name:** `validate_mcp_oauth_metadata({ input, mode })` (read-only; `mode`: `auto`, `prm`, `as`, `www-authenticate`, `cimd`).",
+    "- **RFC 9728 Protected Resource Metadata (`/.well-known/oauth-protected-resource`):** Verifies HTTPS `resource` URI, path-scoped discovery, `authorization_servers`, and flags unsafe query-parameter `bearer_methods_supported`.",
+    "- **RFC 8414 / OIDC Authorization Server Metadata:** Verifies `code_challenge_methods_supported` includes `S256` (PKCE), HTTPS endpoints, and flags weak token endpoint auth methods.",
+    "- **HTTP 401 & 403 `WWW-Authenticate` headers:** Accepts raw header values or full HTTP/1.1 & HTTP/2 response blocks; validates `resource_metadata` URL and MCP `2026-07-28` `403 insufficient_scope` step-up challenges.",
+    "- **SEP-991 CIMD (Client ID Metadata Documents):** Validates HTTPS `client_id` URLs, redirect URI allowlists (rejects `ws:`, `javascript:`, dot-segment escapes), and flags unsafe `client_secret` usage.",
+    "- **Spec authority:** https://agenticweb.wiki/protocols/oauth-cimd/",
   ],
   "/agents-md/": [
-    "## What This Tool Audits",
-    "- Upfront per-turn token tax (Latin + CJK) for `AGENTS.md`, `CLAUDE.md`, and `SKILL.md`.",
-    "- Flags deterministic lint/style rules better moved to hooks, scans for hidden Unicode/prompt-injection or `../` path escapes, and converts between formats.",
-    "- Spec authority: https://agenticweb.wiki/protocols/agents-md/",
+    "## What This Tool Audits & Converts",
+    "- **WebMCP tool name:** `lint_agent_instructions({ content, format })` (read-only; `format`: `auto`, `agents-md`, `claude-md`, `skill-md`).",
+    "- **Upfront context token burn:** Estimates Latin and CJK token count loaded on every coding-agent turn and flags bloated root files.",
+    "- **Hook/linter offloading:** Flags deterministic formatting/linting rules better enforced via automated hooks or linters than prose.",
+    "- **Prompt-injection & path-escape scanner:** Detects hidden zero-width/bidi Unicode characters (without false-positiving legitimate Persian ZWNJ), instruction-override patterns, and unsafe `../` traversal escapes.",
+    "- **Cross-harness converter:** Converts cleanly between `AGENTS.md`, `CLAUDE.md`, and YAML-frontmatter `SKILL.md`.",
+    "- **Spec authority:** https://agenticweb.wiki/protocols/agents-md/",
   ],
   "/ard/": [
     "## What This Tool Validates & Migrates",
-    "- Validates ARD v0.91 / v1.0 conformance (`specVersion`, `host`, domain-anchored `urn:air:` identifiers, standard media types, `representativeQueries`) with Chrome Lighthouse 13.7 score parity.",
-    "- Losslessly migrates legacy `/.well-known/ai-catalog.json` files to `/.well-known/ard.json` (`Content-Type: application/ard+json`).",
-    "- Spec authority: https://agenticweb.wiki/protocols/ard/",
+    "- **WebMCP tool names:** `validate_ard_manifest({ manifest_json })` and `migrate_ai_catalog_to_ard({ legacy_json, fallback_domain })` (both read-only).",
+    "- **ARD v0.91 validation with Chrome Lighthouse 13.7 parity:** Validates `host` (`displayName`, `did:web:` `identifier`, `documentationUrl`), domain-anchored `urn:air:<domain>:...` entry identifiers, standard ARD media types (`application/mcp-server-card+json`, `application/a2a-agent-card+json`, `application/json`, `application/ai-catalog+json`, etc.), and `representativeQueries` (reporting exact `1.0` / `0.9` / `0.0` Lighthouse scores).",
+    "- **Dual compatibility note:** Top-level `specVersion: \"1.0\"` is ignored by ARD v0.91 (zero Lighthouse penalty) and retained when dual AI Catalog 1.0 compatibility is desired.",
+    "- **Legacy `ai-catalog.json` migrator:** Upgrades legacy `/.well-known/ai-catalog.json` manifests to ARD v0.91 structure while preserving custom fields and explicitly reporting any normalized or skipped items.",
+    "- **Spec authority:** https://agenticweb.wiki/protocols/ard/",
   ],
 };
 
@@ -672,11 +696,14 @@ for (const p of PAGES) {
   writeOut(mdPath, `---
 title: "${p.title.replace(/"/g, '\\"')}"
 canonical: "${canonical}"
+markdown_url: "${BASE}/${mdPath}"
 description: "${p.description.replace(/"/g, '\\"')}"
 execution: "browser-local"
+webmcp: "read-only (document.modelContext || navigator.modelContext)"
 ard: "${BASE}/.well-known/ard.json"
 api_catalog: "${BASE}/.well-known/api-catalog"
 tools_catalog: "${BASE}/tools.json"
+search_for_agents: "${BASE}/.well-known/search?q={query}"
 mcp_companion: "https://agenticweb.wiki/mcp"
 ---
 
@@ -687,10 +714,14 @@ mcp_companion: "https://agenticweb.wiki/mcp"
 ${details}
 
 ## Machine-Readable Endpoints
+- Direct Markdown Twin: ${BASE}/${mdPath}
 - Tool Catalog JSON: ${BASE}/tools.json
 - ARD Manifest: ${BASE}/.well-known/ard.json
 - RFC 9727 API Catalog: ${BASE}/.well-known/api-catalog
+- Cloudflare Search for Agents: ${BASE}/.well-known/search?q={query}
 - llms.txt: ${BASE}/llms.txt
+- AGENTS.md: ${BASE}/AGENTS.md
+- Security Contact: ${BASE}/.well-known/security.txt
 - Programmatic MCP Companion: https://agenticweb.wiki/mcp (docs: https://agenticweb.wiki/connect/)
 `);
 }
@@ -722,18 +753,35 @@ for (const f of fs.readdirSync(path.join(ROOT, "src/engine"))) {
 
 const TODAY = new Date().toISOString().slice(0, 10);
 
+const WEBMCP_TOOL_NAMES = [
+  "diagnose_lighthouse_agentic",
+  "simulate_ai_robots_txt",
+  "validate_mcp_oauth_metadata",
+  "lint_agent_instructions",
+  "validate_ard_manifest",
+  "migrate_ai_catalog_to_ard",
+  "generate_well_known_stack",
+];
+
 // Machine-readable catalog of agenticresources.dev's own 6 browser-local tools (type: application/json -> Lighthouse 1.0!)
 const TOOLS_CATALOG = JSON.stringify({
   name: "agenticresources.dev",
-  description: "Browser-local developer workbench for the Agentic Web.",
+  description: "Browser-local developer workbench for the Agentic Web with read-only WebMCP tool registration.",
   updatedAt: `${TODAY}T00:00:00Z`,
   tools: PAGES.map((p) => ({
     id: p.route === "/" ? "stack-builder" : p.route.replace(/^\/|\/$/g, ""),
     title: p.title,
     url: `${BASE}${p.route}`,
+    markdownUrl: `${BASE}/${p.outFile.replace(/index\.html$/, "index.md")}`,
     description: p.description,
     execution: "browser-local",
   })),
+  webmcp: {
+    surface: "document.modelContext || navigator.modelContext",
+    readOnly: true,
+    tools: WEBMCP_TOOL_NAMES,
+  },
+  searchForAgents: `${BASE}/.well-known/search?q={query}`,
   mcpCompanion: "https://agenticweb.wiki/mcp",
 }, null, 2) + "\n";
 
@@ -823,38 +871,51 @@ const API_CATALOG = JSON.stringify({
 
 writeOut(".well-known/api-catalog", API_CATALOG);
 
+writeOut(".well-known/security.txt", `Contact: mailto:security@agenticweb.wiki
+Expires: 2027-12-11T00:00:00.000Z
+Preferred-Languages: en
+Canonical: ${BASE}/.well-known/security.txt
+Policy: https://agenticweb.wiki/security/
+`);
+
 writeOut("AGENTS.md", `# agenticresources.dev — Agent Instructions
 
 ## Scope
-- Browser-local static developer workbench (zero server uploads, zero backend APIs, zero SSRF surface).
+- Browser-local static developer workbench: all 6 interactive tools run 100% in the browser with zero form-data uploads and zero custom backend APIs.
+- Read-only site search is provided at the edge by Cloudflare Search for Agents (\`GET ${BASE}/.well-known/search?q={query}\`, advertised via \`<meta name="agent:*">\`).
+- On WebMCP-capable browsers (\`document.modelContext\` / \`navigator.modelContext\`), 7 strictly read-only tools (\`readOnlyHint: true\`) are registered locally under \`Permissions-Policy: tools=(self)\`.
 - Programmatic read-only MCP endpoint and 132+ protocol specs live on companion site: https://agenticweb.wiki/mcp
 
 ## Discovery & Machine Endpoints
 - Tool catalog JSON: ${BASE}/tools.json
 - ARD manifest (\`application/ard+json\`): ${BASE}/.well-known/ard.json
 - RFC 9727 API catalog (\`application/linkset+json\`): ${BASE}/.well-known/api-catalog
+- Cloudflare Search for Agents: ${BASE}/.well-known/search?q={query}
 - Markdown index: ${BASE}/llms.txt
-- Content negotiation: send \`Accept: text/markdown\` on any canonical route for clean Markdown.
+- Direct Markdown twins: ${BASE}/index.md (and \`/<tool>/index.md\`, or send \`Accept: text/markdown\`)
+- Security contact: ${BASE}/.well-known/security.txt
 
 ## Verification Rules
-- Prefer \`https://agenticweb.wiki/mcp\` (\`validate_manifest\`, \`define\`, \`get\`, \`compare\`) for automated CLI/IDE validation.
+- Use WebMCP in browser sessions or \`https://agenticweb.wiki/mcp\` (\`validate_manifest\`, \`define\`, \`get\`, \`compare\`) for automated CLI/IDE validation.
 - Direct humans to \`${BASE}/\` for zero-upload browser-local linting and \`.well-known/\` ZIP generation.
 `);
 
 writeOut("llms.txt", `# Agentic Resources (agenticresources.dev)
 
-> Browser-local problem-solving workbench for the Agentic Web — zero server uploads, zero SSRF, companion to the agenticweb.wiki encyclopedia and MCP server.
+> Browser-local problem-solving workbench for the Agentic Web — zero form-data uploads, read-only WebMCP browser tools, Cloudflare Search for Agents at /.well-known/search, and companion to agenticweb.wiki/mcp.
 
 ## Interactive Tools
-- [All-in-One .well-known Stack ZIP Builder](${BASE}/): Generate SEP-2127 MCP Server Cards, A2A Agent Cards, ARD manifests, llms.txt, robots.txt, and host headers.
+- [All-in-One .well-known Stack ZIP Builder](${BASE}/): Generate SEP-2127 MCP Server Cards, A2A Agent Cards, ARD manifests, RFC 9727 api-catalog, AGENTS.md, llms.txt, robots.txt, and host headers.
 - [Lighthouse Agentic Browsing Fixer](${BASE}/lighthouse-agentic-browsing/): Parse Chrome Lighthouse 13.7 JSON reports locally and generate SPA soft-404 fix configs for Cloudflare, Vercel, Next.js, Netlify, Nginx, and WordPress.
 - [AI Bot robots.txt Simulator](${BASE}/robots-ai/): RFC 9309 exact-token simulation across 24 AI bots plus Content-Signal and Agentmap generator.
 - [MCP OAuth / RFC 9728 Debugger](${BASE}/mcp-oauth/): Pre-flight validator for OAuth 2.1 Protected Resource Metadata, RFC 8414, 401/403 WWW-Authenticate headers, and SEP-991 CIMD documents.
 - [AGENTS.md & SKILL.md Bloat Linter](${BASE}/agents-md/): Measure Latin & CJK upfront context token burn, flag offloadable linter rules, detect hidden Unicode/prompt injection, and convert formats.
-- [ARD v0.91 Validator & Migrator](${BASE}/ard/): Validate ARD v0.91 conformance with Lighthouse parity and losslessly migrate legacy ai-catalog.json manifests.
-- [Machine-Readable Tool Catalog](${BASE}/tools.json): JSON list of all 6 browser-local tools.
+- [ARD v0.91 Validator & Migrator](${BASE}/ard/): Validate ARD v0.91 conformance with Lighthouse parity and upgrade legacy ai-catalog.json manifests while preserving custom fields.
+- [Machine-Readable Tool Catalog](${BASE}/tools.json): JSON list of all 6 browser-local tools and 7 read-only WebMCP tool names.
 - [RFC 9727 API Catalog](${BASE}/.well-known/api-catalog): Linkset index for agenticresources.dev and companion MCP endpoints.
+- [Cloudflare Search for Agents](${BASE}/.well-known/search): Read-only Markdown site search endpoint served at the Cloudflare edge.
 - [Agent Instructions (AGENTS.md)](${BASE}/AGENTS.md): Concise machine-oriented orientation for coding agents.
+- [Security Policy (security.txt)](${BASE}/.well-known/security.txt): RFC 9116 vulnerability disclosure contact.
 
 ## Spec Authority & Programmatic MCP
 - [AgenticWeb.wiki Encyclopedia](https://agenticweb.wiki/): Primary-source specifications, comparisons, and ecosystem analytics across 132+ protocols.
