@@ -5,6 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { validateArdManifest } from "../src/engine/ard.js";
+import { simulateRobots } from "../src/engine/robots.js";
+import { lintAgentInstructions } from "../src/engine/agents-md.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -203,4 +205,94 @@ test("Opus Final Review RED->GREEN (Worker): /404 handles ASSETS 307 cleanly wit
   // Minor OPSEC check: zero internal "claude-secrets" string in public bundle
   const secJs = fs.readFileSync(path.join(ROOT, "src/engine/security.js"), "utf8");
   assert.equal(secJs.includes("claude-secrets"), false);
+});
+
+test("Agentic A+ upgrade: api-catalog, AGENTS.md, explicit AI robots.txt, Content-Signal, Link, and Accept: text/markdown", async () => {
+  // 1. Built artifacts: api-catalog, AGENTS.md, and all 6 Markdown twins
+  for (const rel of [
+    ".well-known/api-catalog",
+    "AGENTS.md",
+    "index.md",
+    "lighthouse-agentic-browsing/index.md",
+    "robots-ai/index.md",
+    "mcp-oauth/index.md",
+    "agents-md/index.md",
+    "ard/index.md",
+  ]) {
+    assert.ok(fs.existsSync(path.join(DIST, rel)), `Missing built artifact: ${rel}`);
+  }
+
+  // RFC 9727 api-catalog JSON shape
+  const apiCat = JSON.parse(fs.readFileSync(path.join(DIST, ".well-known/api-catalog"), "utf8"));
+  assert.ok(Array.isArray(apiCat.linkset) && apiCat.linkset.length >= 2);
+  assert.equal(apiCat.linkset[0].anchor, "https://agenticresources.dev/tools.json");
+
+  // AGENTS.md lints cleanly with zero errors/warnings
+  const agentsMd = fs.readFileSync(path.join(DIST, "AGENTS.md"), "utf8");
+  const amRes = lintAgentInstructions(agentsMd, "agents-md");
+  assert.equal(amRes.errors.length, 0, `AGENTS.md errors: ${JSON.stringify(amRes.errors)}`);
+  assert.equal(amRes.warnings.length, 0, `AGENTS.md warnings: ${JSON.stringify(amRes.warnings)}`);
+
+  // robots.txt allows all AI bots + Cloudflare-AI-Search + Content-Signal
+  const robotsTxt = fs.readFileSync(path.join(DIST, "robots.txt"), "utf8");
+  assert.match(robotsTxt, /User-agent:\s*Cloudflare-AI-Search/);
+  const rbRes = simulateRobots(robotsTxt, "/");
+  assert.equal(rbRes.results.filter((r) => !r.allowed).length, 0);
+
+  // 2. Worker Accept: text/markdown negotiation & headers
+  const mod = await import("../src/worker.ts");
+  const worker = mod.default;
+  assert.equal(mod.wantsMarkdown("text/markdown"), true);
+  assert.equal(mod.wantsMarkdown("text/markdown, text/html;q=0.9"), true);
+  assert.equal(mod.wantsMarkdown("text/html,application/xhtml+xml,*/*;q=0.8"), false);
+  assert.equal(mod.wantsMarkdown("text/html, text/markdown;q=0.5"), false);
+  assert.equal(mod.wantsMarkdown("text/markdown;q=0, text/html"), false);
+  assert.equal(mod.wantsMarkdown("*/*"), false);
+
+  const mockEnv = {
+    ASSETS: {
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/index.md") {
+          return new Response("# Agentic Resources\n\nClean markdown.\n", { status: 200, headers: { "Content-Type": "text/markdown" } });
+        }
+        if (u.pathname === "/") {
+          return new Response("<!doctype html><html><body>HTML</body></html>", { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+        }
+        if (u.pathname === "/.well-known/api-catalog") {
+          return new Response('{"linkset":[]}', { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (u.pathname === "/AGENTS.md") {
+          return new Response("# Agents\n", { status: 200, headers: { "Content-Type": "text/plain" } });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    },
+  };
+
+  const rMd = await worker.fetch(new Request("https://agenticresources.dev/", { headers: { Accept: "text/markdown, text/html;q=0.9" } }), mockEnv);
+  assert.equal(rMd.status, 200);
+  assert.equal(rMd.headers.get("content-type"), "text/markdown; charset=utf-8");
+  assert.equal(rMd.headers.get("vary"), "Accept");
+  assert.equal(rMd.headers.get("content-signal"), "ai-train=yes, search=yes, ai-input=yes");
+  assert.match(rMd.headers.get("link") || "", /rel="api-catalog"/);
+  assert.match(rMd.headers.get("link") || "", /rel="ard"/);
+  assert.ok(Number(rMd.headers.get("x-markdown-tokens")) > 0);
+  assert.match(await rMd.text(), /^# Agentic Resources/);
+
+  const rHtml = await worker.fetch(new Request("https://agenticresources.dev/", { headers: { Accept: "text/html,*/*;q=0.8" } }), mockEnv);
+  assert.equal(rHtml.status, 200);
+  assert.match(rHtml.headers.get("content-type") || "", /text\/html/);
+  assert.equal(rHtml.headers.get("vary"), "Accept");
+  assert.equal(rHtml.headers.get("content-signal"), "ai-train=yes, search=yes, ai-input=yes");
+
+  const rCat = await worker.fetch(new Request("https://agenticresources.dev/.well-known/api-catalog"), mockEnv);
+  assert.equal(rCat.status, 200);
+  assert.equal(rCat.headers.get("content-type"), "application/linkset+json; charset=utf-8");
+  assert.equal(rCat.headers.get("access-control-allow-origin"), "*");
+
+  const rAg = await worker.fetch(new Request("https://agenticresources.dev/AGENTS.md"), mockEnv);
+  assert.equal(rAg.status, 200);
+  assert.equal(rAg.headers.get("content-type"), "text/markdown; charset=utf-8");
+  assert.equal(rAg.headers.get("content-signal"), "ai-train=yes, search=yes, ai-input=yes");
 });

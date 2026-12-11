@@ -25,6 +25,10 @@ export interface Env {
 export const STRICT_CSP =
   "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src https://cloudflareinsights.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
 
+export const CONTENT_SIGNAL = "ai-train=yes, search=yes, ai-input=yes";
+export const DISCOVERY_LINK =
+  '</.well-known/ard.json>; rel="ard"; type="application/ard+json", </.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json"';
+
 const PAGE_DIRS = new Set([
   "/lighthouse-agentic-browsing",
   "/robots-ai",
@@ -32,6 +36,15 @@ const PAGE_DIRS = new Set([
   "/agents-md",
   "/ard",
 ]);
+
+const NEGOTIABLE_MD_ROUTES: Record<string, string> = {
+  "/": "/index.md",
+  "/lighthouse-agentic-browsing/": "/lighthouse-agentic-browsing/index.md",
+  "/robots-ai/": "/robots-ai/index.md",
+  "/mcp-oauth/": "/mcp-oauth/index.md",
+  "/agents-md/": "/agents-md/index.md",
+  "/ard/": "/ard/index.md",
+};
 
 const KNOWN_PATHS = new Set([
   "/",
@@ -42,8 +55,10 @@ const KNOWN_PATHS = new Set([
   "/ard/",
   "/.well-known/ard.json",
   "/.well-known/ai-catalog.json",
+  "/.well-known/api-catalog",
   "/tools.json",
   "/llms.txt",
+  "/AGENTS.md",
   "/robots.txt",
   "/sitemap.xml",
 ]);
@@ -53,14 +68,37 @@ const CALLER_RULES: Array<[RegExp, string, string]> = [
   [/ClaudeBot|Claude-SearchBot|Claude-User|Claude-Agent/i, "ai_crawler", "anthropic"],
   [/PerplexityBot|Perplexity-User/i, "ai_crawler", "perplexity"],
   [/Meta-WebIndexer|Meta-ExternalAgent|Meta-ExternalFetcher/i, "ai_crawler", "meta"],
+  [/Cloudflare-AI-Search/i, "ai_crawler", "cloudflare"],
   [/Googlebot|Google-InspectionTool|Chrome-Lighthouse/i, "search_bot", "google"],
   [/Bingbot/i, "search_bot", "bing"],
   [/crawler\.exa\.ai|ExaBot/i, "ai_crawler", "exa"],
   [/shapbot\.parallel\.ai|ParallelBot/i, "ai_crawler", "parallel"],
   [/neuronto|ardvark|peskyhumans/i, "ard_crawler", "ard-registry"],
-  [/curl\/|python-requests|httpx|Go-http-client|node/i, "cli_client", "cli"],
+  [/curl\/|python-requests|Python-urllib|httpx|Go-http-client|node/i, "cli_client", "cli"],
   [/Mozilla\/5\.0/i, "browser", "browser"],
 ];
+
+export function wantsMarkdown(accept: string | null): boolean {
+  if (!accept) return false;
+  let mdQ = -1;
+  let htmlQ = -1;
+  for (const part of accept.split(",")) {
+    const segs = part.trim().split(";").map((s) => s.trim());
+    const media = (segs[0] || "").toLowerCase();
+    if (media !== "text/markdown" && media !== "text/html") continue;
+    let q = 1;
+    for (const param of segs.slice(1)) {
+      const m = /^q=([0-9.]+)$/i.exec(param);
+      if (m) {
+        const parsed = Number(m[1]);
+        if (Number.isFinite(parsed)) q = parsed;
+      }
+    }
+    if (media === "text/markdown" && q > mdQ) mdQ = q;
+    if (media === "text/html" && q > htmlQ) htmlQ = q;
+  }
+  return mdQ > 0 && mdQ >= htmlQ;
+}
 
 export function classifyCaller(ua: string | null): { kind: string; name: string } {
   const s = ua || "";
@@ -95,24 +133,35 @@ export function applyHeaders(res: Response, pathname: string): Response {
     headers.set("Content-Type", "application/ai-catalog+json; charset=utf-8");
     headers.set("Access-Control-Allow-Origin", "*");
     headers.set("Cache-Control", "public, max-age=3600");
+  } else if (pathname === "/.well-known/api-catalog") {
+    headers.set("Content-Type", "application/linkset+json; charset=utf-8");
+    headers.set("Access-Control-Allow-Origin", "*");
+    headers.set("Cache-Control", "public, max-age=3600");
   } else if (pathname === "/tools.json") {
     headers.set("Content-Type", "application/json; charset=utf-8");
     headers.set("Access-Control-Allow-Origin", "*");
+    headers.set("Content-Signal", CONTENT_SIGNAL);
     headers.set("Cache-Control", "public, max-age=3600");
-  } else if (pathname === "/llms.txt") {
+  } else if (pathname === "/llms.txt" || pathname === "/AGENTS.md") {
     headers.set("Content-Type", "text/markdown; charset=utf-8");
     headers.set("Access-Control-Allow-Origin", "*");
+    headers.set("Content-Signal", CONTENT_SIGNAL);
     headers.set("Cache-Control", "public, max-age=3600");
   } else if (pathname === "/robots.txt") {
     headers.set("Content-Type", "text/plain; charset=utf-8");
+    headers.set("Content-Signal", CONTENT_SIGNAL);
     headers.set("Cache-Control", "public, max-age=3600");
   } else if (pathname === "/sitemap.xml") {
     headers.set("Content-Type", "application/xml; charset=utf-8");
     headers.set("Cache-Control", "public, max-age=3600");
   } else {
     const ct = headers.get("Content-Type") || "";
-    if (ct.includes("text/html")) {
-      headers.set("Link", '</.well-known/ard.json>; rel="ard"');
+    if (ct.includes("text/html") || ct.includes("text/markdown")) {
+      headers.set("Link", DISCOVERY_LINK);
+      headers.set("Content-Signal", CONTENT_SIGNAL);
+      if (Object.hasOwn(NEGOTIABLE_MD_ROUTES, pathname)) {
+        headers.set("Vary", "Accept");
+      }
       headers.set("Cache-Control", "public, max-age=600, stale-while-revalidate=3600");
     } else if (pathname.startsWith("/assets/")) {
       headers.set("Cache-Control", "public, max-age=3600");
@@ -162,7 +211,29 @@ export default {
       return applyHeaders(forced404, pathname);
     }
 
-    let res = await env.ASSETS.fetch(request);
+    // Serve clean Markdown twins when client explicitly negotiates Accept: text/markdown
+    let res: Response;
+    let servedMarkdown = false;
+    const mdAssetPath = Object.hasOwn(NEGOTIABLE_MD_ROUTES, pathname) ? NEGOTIABLE_MD_ROUTES[pathname] : null;
+    if (mdAssetPath && wantsMarkdown(request.headers.get("accept"))) {
+      const mdRes = await env.ASSETS.fetch(new Request(`${url.origin}${mdAssetPath}`, { method: "GET" }));
+      if (mdRes.status === 200) {
+        const mdBody = await mdRes.text();
+        const estTokens = String(Math.max(1, Math.ceil(new TextEncoder().encode(mdBody).length / 4)));
+        res = new Response(request.method === "HEAD" ? null : mdBody, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/markdown; charset=utf-8",
+            "X-Markdown-Tokens": estTokens,
+          },
+        });
+        servedMarkdown = true;
+      } else {
+        res = await env.ASSETS.fetch(request);
+      }
+    } else {
+      res = await env.ASSETS.fetch(request);
+    }
 
     // Upgrade ONLY same-origin ASSETS 307/308 redirects to permanent 301 (blocks protocol-relative open redirects)
     if ((res.status === 307 || res.status === 308) && res.headers.get("Location")) {
@@ -189,7 +260,7 @@ export default {
         const safePath = KNOWN_PATHS.has(pathname) ? pathname : "/other";
         const surface = pathname.startsWith("/.well-known/")
           ? "well_known"
-          : (pathname === "/llms.txt" || pathname === "/robots.txt" || pathname === "/tools.json" ? "machine_text" : "html_page");
+          : (servedMarkdown || pathname === "/llms.txt" || pathname === "/AGENTS.md" || pathname === "/robots.txt" || pathname === "/tools.json" ? "machine_text" : "html_page");
         const country = ((request as unknown as { cf?: { country?: string } }).cf?.country || "XX").slice(0, 4);
         const refHost = safeRefererHost(request.headers.get("referer"));
         env.TELEMETRY.writeDataPoint({
